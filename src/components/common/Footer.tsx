@@ -1,8 +1,10 @@
+import { useSiteSettings } from '../../context/useSiteSettings';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Phone, MessageSquare, ShieldCheck, Car, Heart } from 'lucide-react';
 
 export const Footer: React.FC = () => {
+  const settings = useSiteSettings();
   return (
     <footer className="bg-slate-950 text-slate-400 text-xs border-t border-slate-800 pb-20 md:pb-8">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10">
@@ -10,13 +12,14 @@ export const Footer: React.FC = () => {
           {/* Brand Col */}
           <div className="md:col-span-1 space-y-3">
             <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black">
+              {settings.logo ? <img src={settings.logo} alt="MaariGadi" className="max-h-10 max-w-40 object-contain" /> : <><div className="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black">
                 <Car className="w-3.5 h-3.5 stroke-[2.5]" />
               </div>
               <span className="text-base font-extrabold text-white tracking-tight font-display">
                 Maari<span className="text-amber-400">Gadi</span>
               </span>
-            </div>
+            </>}
+</div>
             <p className="text-slate-400 text-xs leading-relaxed">
               India&apos;s trusted chauffeur-driven cab booking service. Dedicated vehicles for outstation trips, local hourly packages, and airport transfers.
             </p>
@@ -82,7 +85,7 @@ export const Footer: React.FC = () => {
             </p>
             <div className="space-y-2 pt-1">
               <a
-                href="tel:18002094234"
+                href={"tel:"+settings.phone.replace(/[^+0-9]/g, "")}
                 className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-slate-200 transition-colors"
               >
                 <div className="w-7 h-7 rounded-md bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
@@ -90,7 +93,7 @@ export const Footer: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-[10px] text-slate-400 uppercase tracking-wide">Toll-Free Helpline</div>
-                  <div className="text-xs font-bold text-white">1800-209-4234</div>
+                  <div className="text-xs font-bold text-white">{settings.phone}</div>
                 </div>
               </a>
 
@@ -100,7 +103,7 @@ export const Footer: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-[10px] text-slate-400 uppercase tracking-wide">WhatsApp Support</div>
-                  <div className="text-xs font-semibold text-white">+91 98200 44234</div>
+                  <div className="text-xs font-semibold text-white">{settings.whatsapp}</div>
                 </div>
               </div>
             </div>
