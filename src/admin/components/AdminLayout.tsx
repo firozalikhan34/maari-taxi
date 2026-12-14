@@ -40,6 +40,7 @@ export const AdminLayout: React.FC = () => {
     { to: '/admin/cities', label: 'Cities & Airports', icon: MapPin },
     { to: '/admin/fleet', label: 'Vehicle Types & Fleet', icon: Car },
     { to: '/admin/fare-config', label: 'Fare Configuration', icon: Calculator },
+    { to: '/admin/settings', label: 'Website Settings', icon: Calculator },
     { to: '/admin/customers', label: 'Customer List', icon: Users },
   ];
 
