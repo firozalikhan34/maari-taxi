@@ -37,6 +37,8 @@ import { AdminFareConfigPage } from './admin/pages/AdminFareConfigPage';
 import { AdminCustomersPage } from './admin/pages/AdminCustomersPage';
 import { AdminRidesPage } from './admin/pages/AdminRidesPage';
 
+import { AdminSettingsPage } from './admin/pages/AdminSettingsPage';
+
 const GmpQuotaBanner: React.FC = () => {
   const [exceeded, setExceeded] = useState(false);
 
@@ -108,6 +110,7 @@ export default function App() {
               <Route path="fleet" element={<AdminFleetPage />} />
               <Route path="fare-config" element={<AdminFareConfigPage />} />
               <Route path="customers" element={<AdminCustomersPage />} />
+              <Route path="settings" element={<AdminSettingsPage />} />
             </Route>
 
             {/* Driver Partner Experience */}
