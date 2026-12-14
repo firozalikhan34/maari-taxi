@@ -39,7 +39,31 @@ function decode_driver_documents($input): array {
     return $result;
 }
 
+function ensure_driver_documents_table(): void {
+    static $ready = false;
+    if ($ready) return;
+    $pdo = get_pdo();
+    try {
+        $pdo->query('SELECT 1 FROM driver_documents LIMIT 0');
+    } catch (PDOException $e) {
+        if ((string)$e->getCode() !== '42S02') throw $e;
+        if ($pdo->inTransaction()) throw new RuntimeException('Driver document table is missing inside a transaction.', 0, $e);
+        $pdo->exec("CREATE TABLE IF NOT EXISTS driver_documents (
+            driver_id VARCHAR(64) NOT NULL,
+            kind VARCHAR(32) NOT NULL,
+            mime VARCHAR(32) NOT NULL,
+            content MEDIUMBLOB NOT NULL,
+            uploaded_at VARCHAR(40) NOT NULL,
+            PRIMARY KEY (driver_id, kind),
+            CONSTRAINT fk_driver_document_driver FOREIGN KEY (driver_id) REFERENCES drivers(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        $pdo->query('SELECT 1 FROM driver_documents LIMIT 0');
+    }
+    $ready = true;
+}
+
 function document_flags(string $driverId): array {
+    ensure_driver_documents_table();
     $stmt = get_pdo()->prepare('SELECT kind FROM driver_documents WHERE driver_id = ?');
     $stmt->execute([$driverId]);
     $present = array_column($stmt->fetchAll(), 'kind');
@@ -53,6 +77,7 @@ function has_required_documents(string $driverId): bool {
 }
 
 function driver_photo(string $driverId): ?string {
+    ensure_driver_documents_table();
     $stmt = get_pdo()->prepare("SELECT mime, content FROM driver_documents WHERE driver_id = ? AND kind = 'profilePhoto'");
     $stmt->execute([$driverId]);
     $row = $stmt->fetch();
@@ -73,6 +98,7 @@ function public_customer_booking(array $row): array {
 
 function send_driver_document(string $id, string $kind): void {
     if (!in_array($kind, DRIVER_DOCUMENT_KINDS, true)) json_response(['error' => 'Document not found.'], 404);
+    ensure_driver_documents_table();
     $stmt = get_pdo()->prepare('SELECT mime, content FROM driver_documents WHERE driver_id = ? AND kind = ?');
     $stmt->execute([$id, $kind]);
     $row = $stmt->fetch();
@@ -598,6 +624,7 @@ try {
             json_response(['error' => 'All required driver registration fields and a 6+ character password must be provided.'], 400);
         }
 
+        ensure_driver_documents_table();
         $chk = $pdo->prepare('SELECT id, password_hash, approval_status FROM drivers WHERE mobile = ?');
         $chk->execute([$mobile]);
         $existing = $chk->fetch();
@@ -1157,6 +1184,7 @@ try {
         // Drivers CRUD + Approve/Decline
         if ($method === 'GET' && preg_match('#^/admin/drivers/([^/]+)/documents/([^/]+)$#', $path, $m)) send_driver_document($m[1], $m[2]);
         if ($method === 'GET' && $path === '/admin/drivers') {
+            ensure_driver_documents_table();
             $status = (string)($_GET['status'] ?? '');
             $q = strtolower(trim((string)($_GET['q'] ?? '')));
             if (in_array($status, ['pending', 'approved', 'declined', 'blocked'], true)) {
@@ -1189,6 +1217,7 @@ try {
             if (!$fullName || strlen($mobile) !== 10 || strlen($password) < 6 || !$dlNumber || !$vehicleRegNumber) {
                 json_response(['error' => 'Name, 10-digit mobile, 6+ char password, DL number, and vehicle reg number are required.'], 400);
             }
+            ensure_driver_documents_table();
             $chk = $pdo->prepare('SELECT id FROM drivers WHERE mobile = ?');
             $chk->execute([$mobile]);
             if ($chk->fetch()) {
@@ -1809,6 +1838,7 @@ try {
         if ($method === 'POST' && $path === '/driver/documents') {
             $documents = decode_driver_documents(read_json_body()['documents'] ?? null);
             if (!$documents) json_response(['error' => 'Choose at least one document.'], 400);
+            ensure_driver_documents_table();
             $activeRide = $pdo->prepare("SELECT id FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1");
             $activeRide->execute([$driverRow['id']]);
             if ($activeRide->fetch()) json_response(['error' => 'Finish your active ride before replacing documents.'], 409);
