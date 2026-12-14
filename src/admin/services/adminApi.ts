@@ -119,9 +119,12 @@ export const adminApi = {
       token
     );
   },
+  getDriver: (token: string, id: string) =>
+    adminRequest<{ driver: DriverRecord }>(`/admin/drivers/${encodeURIComponent(id)}`, token),
   getDriverDocument: async (token: string, id: string, kind: DriverDocumentKind): Promise<Blob> => {
     const res = await fetch(`${API_BASE}/admin/drivers/${encodeURIComponent(id)}/documents/${kind}`, { headers: { Authorization: `Bearer ${token}` } });
-    if (!res.ok) throw new Error('Could not open driver document.');
+    if (res.status === 401) throw new AdminAuthError('Admin session expired.', 401);
+    if (!res.ok) throw new Error(res.status === 404 ? 'Document not found on server.' : 'Could not open driver document.');
     return res.blob();
   },
 

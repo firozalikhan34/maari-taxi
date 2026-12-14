@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Search,
   Plus,
@@ -15,7 +16,6 @@ import {
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { adminApi, AdminAuthError } from '../services/adminApi';
 import { CityItem, DriverApprovalStatus, DriverRecord, Vehicle } from '../../types';
-import { DriverDocumentKind } from '../../types';
 
 interface DriverFormState {
   fullName: string;
@@ -59,7 +59,6 @@ export const AdminDriversPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const [viewingDriver, setViewingDriver] = useState<DriverRecord | null>(null);
   const [editingDriver, setEditingDriver] = useState<DriverRecord | null>(null);
   const [showFormModal, setShowFormModal] = useState(false);
   const [form, setForm] = useState<DriverFormState>(EMPTY_FORM);
@@ -197,9 +196,6 @@ export const AdminDriversPage: React.FC = () => {
         type: 'ok',
         text: `${drv.fullName} marked as ${nextStatus.toUpperCase()}.`,
       });
-      if (viewingDriver?.id === drv.id) {
-        setViewingDriver({ ...drv, approvalStatus: nextStatus, statusNote });
-      }
       await loadAll();
     } catch (err) {
       if (err instanceof AdminAuthError) logout();
@@ -212,22 +208,11 @@ export const AdminDriversPage: React.FC = () => {
     try {
       await adminApi.deleteDriver(token, drv.id);
       setMessage({ type: 'ok', text: `Driver ${drv.fullName} removed.` });
-      if (viewingDriver?.id === drv.id) setViewingDriver(null);
       await loadAll();
     } catch (err) {
       if (err instanceof AdminAuthError) logout();
       else setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed' });
     }
-  };
-
-  const viewDocument = async (driverId: string, kind: DriverDocumentKind) => {
-    if (!token) return;
-    try {
-      const blob = await adminApi.getDriverDocument(token, driverId, kind);
-      const url = URL.createObjectURL(blob);
-      window.open(url, '_blank', 'noopener,noreferrer');
-      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (err) { setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Could not open document.' }); }
   };
 
   return (
@@ -321,7 +306,7 @@ export const AdminDriversPage: React.FC = () => {
                 {drivers.map((drv) => (
                   <tr key={drv.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="py-3 px-4">
-                      <div className="font-bold text-slate-900">{drv.fullName}</div>
+                      <Link to={`/admin/drivers/${encodeURIComponent(drv.id)}`} className="font-bold text-slate-900 hover:text-amber-700 hover:underline">{drv.fullName}</Link>
                       <div className="text-[11px] font-mono text-slate-500">
                         +91 {drv.mobile} · {drv.id}
                       </div>
@@ -372,14 +357,14 @@ export const AdminDriversPage: React.FC = () => {
                           </button>
                         )}
                         {drv.approvalStatus === 'approved' && <button type="button" onClick={() => handleStatusChange(drv, 'blocked')} className="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-bold text-[11px]">Block</button>}
-                        <button
-                          type="button"
-                          onClick={() => setViewingDriver(drv)}
+                        <Link
+                          to={`/admin/drivers/${encodeURIComponent(drv.id)}`}
                           className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
                           title="View Details"
+                          aria-label={`View ${drv.fullName} details`}
                         >
                           <Eye className="w-3.5 h-3.5" />
-                        </button>
+                        </Link>
                         <button
                           type="button"
                           onClick={() => openEditModal(drv)}
@@ -405,93 +390,6 @@ export const AdminDriversPage: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* View Driver Profile Modal */}
-      {viewingDriver && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
-              <div>
-                <span className="text-[10px] font-mono uppercase font-bold text-slate-400">
-                  {viewingDriver.id}
-                </span>
-                <h3 className="text-lg font-extrabold text-slate-900">{viewingDriver.fullName}</h3>
-                <p className="text-xs text-slate-500">
-                  +91 {viewingDriver.mobile} · {viewingDriver.email || 'No email provided'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setViewingDriver(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">DL Number</span>
-                <span className="font-mono font-bold text-slate-900">{viewingDriver.dlNumber}</span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Vehicle Plate</span>
-                <span className="font-mono font-bold text-slate-900">{viewingDriver.vehicleRegNumber}</span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Category &amp; City</span>
-                <span className="font-bold text-slate-900 uppercase">
-                  {viewingDriver.vehicleCategory} · {viewingDriver.city}
-                </span>
-              </div>
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <span className="text-[10px] text-slate-400 uppercase font-bold block">Badge &amp; Experience</span>
-                <span className="font-bold text-slate-900">
-                  {viewingDriver.badgeNumber || 'PENDING'} ({viewingDriver.experienceYears} yrs)
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-              <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1">Garage / Residential Address</span>
-              <span className="text-slate-700">{viewingDriver.address}</span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
-              <span className="text-[10px] text-slate-400 uppercase font-bold block">Submitted Documents</span>
-              <div className="flex flex-wrap gap-2">
-                {Object.entries(viewingDriver.documentsUploaded || {}).map(([docKey, uploaded]) => (
-                  <button type="button" onClick={() => uploaded && viewDocument(viewingDriver.id, docKey as DriverDocumentKind)} disabled={!uploaded}
-                    key={docKey}
-                    className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                      uploaded ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'
-                    }`}
-                  >
-                    {docKey}: {uploaded ? 'Uploaded' : 'Missing'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => handleStatusChange(viewingDriver, 'approved')}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
-              >
-                Approve Driver
-              </button>
-              <button
-                type="button"
-                onClick={() => handleStatusChange(viewingDriver, 'declined')}
-                className="flex-1 py-2.5 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs cursor-pointer"
-              >
-                Decline Driver
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Create / Edit Driver Modal */}
       {showFormModal && (

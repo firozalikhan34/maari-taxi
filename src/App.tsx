@@ -31,6 +31,7 @@ import { AdminLayout } from './admin/components/AdminLayout';
 import { AdminLoginPage } from './admin/pages/AdminLoginPage';
 import { AdminDashboardPage } from './admin/pages/AdminDashboardPage';
 import { AdminDriversPage } from './admin/pages/AdminDriversPage';
+import { AdminDriverDetailsPage } from './admin/pages/AdminDriverDetailsPage';
 import { AdminCitiesPage } from './admin/pages/AdminCitiesPage';
 import { AdminFleetPage } from './admin/pages/AdminFleetPage';
 import { AdminFareConfigPage } from './admin/pages/AdminFareConfigPage';
@@ -110,6 +111,7 @@ export default function App() {
               <Route path="payments" element={<AdminPaymentsPage />} />
               <Route path="coupons" element={<AdminCouponsPage />} />
               <Route path="drivers" element={<AdminDriversPage />} />
+              <Route path="drivers/:id" element={<AdminDriverDetailsPage />} />
               <Route path="cities" element={<AdminCitiesPage />} />
               <Route path="fleet" element={<AdminFleetPage />} />
               <Route path="fare-config" element={<AdminFareConfigPage />} />
