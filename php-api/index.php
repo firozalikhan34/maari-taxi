@@ -164,6 +164,53 @@ function map_booking(array $r): array {
 
 try {
 
+    // Payment credentials are encrypted at rest using the server session secret.
+    $pdo->exec("CREATE TABLE IF NOT EXISTS payment_settings (id INT PRIMARY KEY, key_id VARCHAR(100) NOT NULL, secret TEXT NOT NULL, webhook TEXT NOT NULL, enabled TINYINT NOT NULL)");
+    $paymentSettings = $pdo->query('SELECT * FROM payment_settings WHERE id=1')->fetch();
+    $cryptKey = hash('sha256', 'maarigadi-payment-v1:' . get_session_secret(), true);
+    $encrypt = static function(string $value) use ($cryptKey): string {
+        $iv = random_bytes(12);
+        $cipher = openssl_encrypt($value, 'aes-256-gcm', $cryptKey, OPENSSL_RAW_DATA, $iv, $tag);
+        if ($cipher === false) throw new RuntimeException('Encryption failed');
+        return base64_encode($iv . $tag . $cipher);
+    };
+    $decrypt = static function(string $value) use ($cryptKey): string {
+        $raw = base64_decode($value, true);
+        if ($raw === false || strlen($raw)<28) throw new RuntimeException('Invalid encrypted settings');
+        $plain = openssl_decrypt(substr($raw,28), 'aes-256-gcm', $cryptKey, OPENSSL_RAW_DATA, substr($raw,0,12), substr($raw,12,16));
+        if ($plain === false) throw new RuntimeException('Decryption failed');
+        return $plain;
+    };
+    if ($path === '/admin/payment-settings') {
+        require_admin();
+        header('Cache-Control: no-store');
+        if ($method === 'PUT') {
+            $b = read_json_body();
+            $key = trim((string)($b['keyId'] ?? ''));
+            $secret = trim((string)($b['keySecret'] ?? ''));
+            $webhook = trim((string)($b['webhookSecret'] ?? ''));
+            $enabled = !empty($b['enabled']);
+            $oldKey = $paymentSettings['key_id'] ?? (getenv('RAZORPAY_KEY_ID') ?: '');
+            if ($key !== $oldKey && $secret === '') json_response(['error'=>'Enter the secret for the new key ID'],400);
+            if ($secret === '') $secret = $paymentSettings ? $decrypt($paymentSettings['secret']) : (getenv('RAZORPAY_KEY_SECRET') ?: '');
+            if ($webhook === '') $webhook = $paymentSettings ? $decrypt($paymentSettings['webhook']) : (getenv('RAZORPAY_WEBHOOK_SECRET') ?: '');
+            if (($key !== '' && !preg_match('/^rzp_(test|live)_[A-Za-z0-9]+$/D',$key)) || strlen($secret)>256 || strlen($webhook)>256 || ($enabled && (!$key || !$secret || !$webhook))) json_response(['error'=>'Valid key ID, key secret and webhook secret required to enable payments'],400);
+            if ($key !== $oldKey || ($paymentSettings && $secret !== $decrypt($paymentSettings['secret'])) || (!$paymentSettings && $secret !== (getenv('RAZORPAY_KEY_SECRET') ?: ''))) {
+                if ((int)$pdo->query("SELECT COUNT(*) FROM bookings WHERE payment_method='online' AND payment_status='pending'")->fetchColumn()>0) json_response(['error'=>'Resolve pending online payments before rotating keys'],409);
+            }
+            $stmt=$pdo->prepare('INSERT INTO payment_settings VALUES (1,?,?,?,?) ON DUPLICATE KEY UPDATE key_id=VALUES(key_id),secret=VALUES(secret),webhook=VALUES(webhook),enabled=VALUES(enabled)');
+            $stmt->execute([$key,$encrypt($secret),$encrypt($webhook),(int)$enabled]);
+            $paymentSettings=$pdo->query('SELECT * FROM payment_settings WHERE id=1')->fetch();
+        } elseif ($method !== 'GET') json_response(['error'=>'Method not allowed'],405);
+        json_response(['keyId'=>$paymentSettings['key_id'] ?? (getenv('RAZORPAY_KEY_ID') ?: ''),'hasSecret'=>$paymentSettings ? $decrypt($paymentSettings['secret']) !== '' : (bool)getenv('RAZORPAY_KEY_SECRET'),'hasWebhook'=>$paymentSettings ? $decrypt($paymentSettings['webhook']) !== '' : (bool)getenv('RAZORPAY_WEBHOOK_SECRET'),'enabled'=>$paymentSettings ? (bool)$paymentSettings['enabled'] : (bool)(getenv('RAZORPAY_KEY_ID') && getenv('RAZORPAY_KEY_SECRET'))]);
+    }
+    if ($paymentSettings) {
+        putenv('RAZORPAY_KEY_ID='.$paymentSettings['key_id']);
+        putenv('RAZORPAY_KEY_SECRET='.$decrypt($paymentSettings['secret']));
+        putenv('RAZORPAY_WEBHOOK_SECRET='.$decrypt($paymentSettings['webhook']));
+    }
+    $onlineEnabled = (!$paymentSettings || (bool)$paymentSettings['enabled']) && (bool)getenv('RAZORPAY_KEY_ID') && (bool)getenv('RAZORPAY_KEY_SECRET');
+
     if ($path === '/site-settings' || $path === '/admin/site-settings') {
         $adminSettings = $path === '/admin/site-settings';
         if ($adminSettings) require_admin();
@@ -191,7 +238,7 @@ try {
         json_response(['ok' => true, 'engine' => 'php-pdo', 'timestamp' => gmdate('c')]);
     }
     if ($method === 'GET' && $path === '/payments/config') {
-        json_response(['onlineEnabled' => trim((string)(getenv('RAZORPAY_KEY_ID') ?: '')) !== '' && trim((string)(getenv('RAZORPAY_KEY_SECRET') ?: '')) !== '']);
+        json_response(['onlineEnabled' => $onlineEnabled]);
     }
 
     // -----------------------------------------------------------------------
@@ -559,7 +606,7 @@ try {
         $body = read_json_body();
         $paymentMethod = (string)($body['paymentMethod'] ?? 'cash');
         if (!in_array($paymentMethod, ['cash', 'online'], true)) json_response(['error' => 'Choose Cash or Online payment.'], 400);
-        if ($paymentMethod === 'online' && (!getenv('RAZORPAY_KEY_ID') || !getenv('RAZORPAY_KEY_SECRET'))) json_response(['error' => 'Online payment is not configured yet.'], 503);
+        if ($paymentMethod === 'online' && (!$onlineEnabled)) json_response(['error' => 'Online payment is not configured yet.'], 503);
         $distanceQuote = $paymentMethod === 'online' ? read_distance_quote((string)($body['distanceQuoteToken'] ?? ''), $body) : null;
         if ($paymentMethod === 'online' && !$distanceQuote) json_response(['error' => 'Route quote expired. Please review your route and try again.'], 400);
         $vtId = (string)($body['selectedVehicleId'] ?? '');
@@ -754,7 +801,7 @@ try {
         $row = $select->fetch();
         if (!$row) json_response(['error' => 'Booking not found.'], 404);
         if ($row['payment_method'] !== 'online' || $row['payment_status'] !== 'pending' || $row['status'] !== 'pending_payment') json_response(['error' => 'This booking is not awaiting online payment.'], 409);
-        if (!getenv('RAZORPAY_KEY_ID') || !getenv('RAZORPAY_KEY_SECRET')) json_response(['error' => 'Online payment is not configured yet.'], 503);
+        if (!$onlineEnabled) json_response(['error' => 'Online payment is not configured yet.'], 503);
         $fare = json_decode((string)$row['fare_breakdown_json'], true);
         $amount = (int)round((float)($fare['totalFare'] ?? 0) * 100);
         if ($amount < 100) json_response(['error' => 'Invalid fare for online payment.'], 400);
