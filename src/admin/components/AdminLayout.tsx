@@ -49,7 +49,7 @@ export const AdminLayout: React.FC = () => {
   ];
 
   const SidebarContent = (
-    <div className="flex flex-col justify-between h-full bg-slate-950 text-slate-200 border-r border-slate-800">
+    <div className="flex min-h-full flex-col justify-between bg-slate-950 text-slate-200 border-r border-slate-800">
       <div>
         {/* Brand */}
         <div className="p-5 border-b border-slate-800 flex items-center justify-between">
@@ -148,9 +148,9 @@ export const AdminLayout: React.FC = () => {
   );
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 flex w-full max-w-full overflow-x-hidden">
+    <div className="flex min-h-screen w-full bg-slate-100 text-slate-900 lg:pl-64">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
+      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 overflow-y-auto overscroll-contain bg-slate-950 lg:block">
         {SidebarContent}
       </aside>
 
@@ -161,7 +161,7 @@ export const AdminLayout: React.FC = () => {
             onClick={() => setMobileMenuOpen(false)}
             className="fixed inset-0 bg-black/70 backdrop-blur-xs"
           />
-          <div className="fixed inset-y-0 left-0 w-72 max-w-[85vw] z-10 shadow-2xl">
+          <div className="fixed inset-y-0 left-0 z-10 w-72 max-w-[85vw] overflow-y-auto overscroll-contain bg-slate-950 shadow-2xl">
             {SidebarContent}
           </div>
         </div>
