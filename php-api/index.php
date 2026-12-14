@@ -163,6 +163,29 @@ function map_booking(array $r): array {
 }
 
 try {
+
+    if ($path === '/site-settings' || $path === '/admin/site-settings') {
+        $adminSettings = $path === '/admin/site-settings';
+        if ($adminSettings) require_admin();
+        $pdo->exec("CREATE TABLE IF NOT EXISTS site_settings (id INT PRIMARY KEY, logo MEDIUMTEXT NOT NULL, phone VARCHAR(30) NOT NULL, whatsapp VARCHAR(30) NOT NULL)");
+        if ($method === 'PUT' && $adminSettings) {
+            $b = read_json_body();
+            $logo = (string)($b['logo'] ?? '');
+            $phone = trim((string)($b['phone'] ?? ''));
+            $whatsapp = trim((string)($b['whatsapp'] ?? ''));
+            if (!preg_match('/^\\+?[0-9 ()-]{7,25}$/D', $phone) || !preg_match('/^\\+?[0-9 ()-]{7,25}$/D', $whatsapp)) json_response(['error'=>'Invalid contact number'],400);
+            if ($logo !== '') {
+                if (strlen($logo)>900000 || !preg_match('#^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$#D',$logo,$m)) json_response(['error'=>'Invalid logo'],400);
+                $raw = base64_decode($m[2],true);
+                $info = $raw === false ? false : @getimagesizefromstring($raw);
+                if (!$info || $info['mime'] !== 'image/'.$m[1] || $info[0]>4096 || $info[1]>4096) json_response(['error'=>'Invalid image'],400);
+            }
+            $stmt=$pdo->prepare('INSERT INTO site_settings VALUES (1,?,?,?) ON DUPLICATE KEY UPDATE logo=VALUES(logo),phone=VALUES(phone),whatsapp=VALUES(whatsapp)');
+            $stmt->execute([$logo,$phone,$whatsapp]);
+        } elseif ($method !== 'GET') { json_response(['error'=>'Method not allowed'],405); }
+        header('Cache-Control: no-store');
+        json_response($pdo->query('SELECT logo,phone,whatsapp FROM site_settings WHERE id=1')->fetch() ?: ['logo'=>'','phone'=>'1800-209-4234','whatsapp'=>'+91 98200 44234']);
+    }
     // Health
     if ($method === 'GET' && $path === '/health') {
         json_response(['ok' => true, 'engine' => 'php-pdo', 'timestamp' => gmdate('c')]);
