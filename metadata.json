@@ -1,0 +1,6 @@
+{
+  "name": "MaariGadi",
+  "description": "Professional mobile-first taxi booking platform for local, outstation, and airport car rentals with dedicated driver onboarding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

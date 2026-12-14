@@ -1,0 +1,32 @@
+import React, { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { useBooking } from '../../context/BookingContext';
+
+export const DriverSignupPage: React.FC = () => {
+  const { cities, vehicleTypes, submitDriverApplication } = useBooking();
+  const navigate = useNavigate();
+  const [form, setForm] = useState({ fullName: '', mobile: '', email: '', password: '', dlNumber: '', vehicleCategory: '', vehicleRegNumber: '', city: '', address: '', experienceYears: 0 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const change = (key: keyof typeof form, value: string | number) => setForm((previous) => ({ ...previous, [key]: value }));
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      if (form.mobile.length !== 10 || form.password.length < 6 || !form.city || !form.vehicleCategory) throw new Error('Complete all fields and use a password of at least 6 characters.');
+      const driver = await submitDriverApplication({ ...form, documentsUploaded: { profilePhoto: false, drivingLicence: false, vehicleRc: false, insurance: false } });
+      navigate(`/driver/submitted?id=${encodeURIComponent(driver.id)}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Registration failed.');
+    } finally { setBusy(false); }
+  };
+  const input = (label: string, key: keyof typeof form, type = 'text') => <label className="block text-sm">{label}<input type={type} value={form[key]} onChange={(event) => change(key, type === 'number' ? Number(event.target.value) : type === 'tel' ? event.target.value.replace(/\D/g, '') : event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2" /></label>;
+  return <div className="max-w-2xl mx-auto space-y-5"><h1 className="text-2xl font-bold">Driver registration</h1><p className="text-sm text-slate-400">Submit your details for admin review. Operations will arrange document verification separately.</p>{error && <p role="alert" className="text-rose-400">{error}</p>}<form onSubmit={submit} className="grid gap-4 rounded-2xl border border-slate-800 bg-slate-950 p-5 sm:grid-cols-2">
+    {input('Full name', 'fullName')}{input('Mobile number', 'mobile', 'tel')}{input('Email', 'email', 'email')}{input('Password', 'password', 'password')}{input('Driving licence number', 'dlNumber')}{input('Vehicle registration number', 'vehicleRegNumber')}
+    <label className="block text-sm">Vehicle category<select value={form.vehicleCategory} onChange={(event) => change('vehicleCategory', event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2"><option value="">Choose a category</option>{vehicleTypes.map((vehicle) => <option key={vehicle.id} value={vehicle.slug || vehicle.id}>{vehicle.name}</option>)}</select></label>
+    <label className="block text-sm">City<select value={form.city} onChange={(event) => change('city', event.target.value)} required className="mt-1 w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2"><option value="">Choose a city</option>{cities.map((city) => <option key={city.id} value={city.name}>{city.name}</option>)}</select></label>
+    {input('Address', 'address')}{input('Years of experience', 'experienceYears', 'number')}
+    <div className="sm:col-span-2"><button disabled={busy || !cities.length || !vehicleTypes.length} className="w-full rounded-xl bg-amber-500 px-4 py-3 font-bold text-slate-950 disabled:opacity-50">{busy ? 'Submitting...' : 'Submit application'}</button>{(!cities.length || !vehicleTypes.length) && <p className="mt-2 text-sm text-amber-400">Registration opens after admin configures cities and vehicles.</p>}</div>
+  </form><Link to="/driver/login" className="inline-block text-sm text-amber-400">Back to sign in</Link></div>;
+};
