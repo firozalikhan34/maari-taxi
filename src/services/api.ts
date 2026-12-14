@@ -3,6 +3,10 @@ import {
   CityItem,
   DistanceCalculationResult,
   DriverRecord,
+  DriverDocumentKind,
+  DriverDocumentUploads,
+  DriverEarningsReport,
+  DriverReview,
   FareRule,
   FleetVehicle,
   RideCategory,
@@ -40,6 +44,7 @@ export const publicApi = {
   getVehicles: () => requestJson<{ vehicles: FleetVehicle[] }>('/vehicles'),
   getFareRules: () => requestJson<{ fareRules: FareRule[] }>('/fare-rules'),
   getPaymentConfig: () => requestJson<{ onlineEnabled: boolean }>('/payments/config'),
+  validateCoupon: (code: string, fare: number) => requestJson<{ code: string; discount: number }>('/coupons/validate', { method: 'POST', body: JSON.stringify({ code, fare }) }),
   getBookings: (phone: string) => requestJson<{ bookings: BookingRecord[] }>(`/bookings?phone=${encodeURIComponent(phone)}`),
 
   calculateDistance: (payload: {
@@ -83,6 +88,8 @@ export const publicApi = {
       method: 'POST',
       body: JSON.stringify({ phone, reason }),
     }),
+  reviewBooking: (id: string, phone: string, rating: number, review: string) => requestJson<{ booking: BookingRecord }>(`/bookings/${encodeURIComponent(id)}/review`, { method: 'POST', body: JSON.stringify({ phone, rating, review }) }),
+  getDriverLocation: (id: string, phone: string) => requestJson<{ location: { latitude: number; longitude: number; updatedAt: string } | null }>(`/bookings/${encodeURIComponent(id)}/driver-location?phone=${encodeURIComponent(phone)}`),
 
   loginCustomer: (payload: { phone: string; name?: string; email?: string; city?: string }) =>
     requestJson<{
@@ -103,12 +110,7 @@ export const publicApi = {
     city: string;
     address: string;
     experienceYears: number;
-    documentsUploaded: {
-      profilePhoto: boolean;
-      drivingLicence: boolean;
-      vehicleRc: boolean;
-      insurance: boolean;
-    };
+    documents: DriverDocumentUploads;
   }) =>
     requestJson<{ driver: DriverRecord }>('/drivers/register', {
       method: 'POST',
@@ -125,6 +127,16 @@ export const publicApi = {
     requestJson<{ driver: DriverRecord }>('/driver/me', {
       headers: { Authorization: `Bearer ${driverToken}` },
     }),
+  setDriverAvailability: (token: string, isAvailable: boolean) => requestJson<{ driver: DriverRecord }>('/driver/availability', { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ isAvailable }) }),
+  uploadDriverDocuments: (token: string, documents: DriverDocumentUploads) => requestJson<{ driver: DriverRecord }>('/driver/documents', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ documents }) }),
+  getDriverDocument: async (token: string, kind: DriverDocumentKind): Promise<Blob> => {
+    const res = await fetch(`${API_BASE}/driver/documents/${kind}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error('Could not open document.');
+    return res.blob();
+  },
+  updateDriverLocation: (token: string, latitude: number, longitude: number) => requestJson<{ ok: boolean }>('/driver/location', { method: 'PUT', headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ latitude, longitude }) }),
+  getDriverEarnings: (token: string) => requestJson<DriverEarningsReport>('/driver/earnings', { headers: { Authorization: `Bearer ${token}` } }),
+  getDriverReviews: (token: string) => requestJson<{ reviews: DriverReview[] }>('/driver/reviews', { headers: { Authorization: `Bearer ${token}` } }),
 
   getDriverOpenRides: (driverToken: string) =>
     requestJson<{ rides: BookingRecord[]; driverCity: string; approvalStatus: string }>(
@@ -147,11 +159,12 @@ export const publicApi = {
         headers: { Authorization: `Bearer ${driverToken}` },
       }
     ),
+  rejectOpenRide: (token: string, id: string) => requestJson<{ ok: boolean }>(`/driver/rides/${encodeURIComponent(id)}/reject`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } }),
 
   updateDriverRideStatus: (
     driverToken: string,
     bookingId: string,
-    status: 'completed' | 'driver_assigned'
+    status: 'completed' | 'in_progress'
   ) =>
     requestJson<{ booking: BookingRecord }>(
       `/driver/rides/${encodeURIComponent(bookingId)}/status`,

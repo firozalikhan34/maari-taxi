@@ -12,6 +12,49 @@ dotenv.config();
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const configuredDriverCommission = Number(process.env.DRIVER_COMMISSION_PERCENT ?? 15);
+const DRIVER_COMMISSION_PERCENT = Math.min(100, Math.max(0, Number.isFinite(configuredDriverCommission) ? configuredDriverCommission : 15));
+const DOCUMENT_KINDS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'] as const;
+type DocumentKind = typeof DOCUMENT_KINDS[number];
+const REQUIRED_DOCUMENT_KINDS: DocumentKind[] = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'];
+
+function decodeDriverDocuments(input: unknown): Array<{ kind: DocumentKind; mime: string; bytes: Buffer }> {
+  if (!input || typeof input !== 'object') throw new Error('Upload your photo, driving licence, Aadhaar, RC and insurance documents.');
+  return DOCUMENT_KINDS.flatMap((kind) => {
+    const dataUrl = (input as Record<string, unknown>)[kind];
+    if (!dataUrl) return [];
+    if (typeof dataUrl !== 'string') throw new Error(`Invalid ${kind} document.`);
+    const match = /^data:(image\/jpeg|image\/png|application\/pdf);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+    if (!match || (kind === 'profilePhoto' && match[1] === 'application/pdf')) throw new Error(`Invalid ${kind} file type.`);
+    const bytes = Buffer.from(match[2], 'base64');
+    const valid = match[1] === 'image/jpeg' ? bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+      : match[1] === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+      : bytes.subarray(0, 5).toString() === '%PDF-';
+    if (!valid || bytes.length < 100 || bytes.length > 450_000) throw new Error(`${kind} must be a valid file under 450 KB.`);
+    return [{ kind, mime: match[1], bytes }];
+  });
+}
+
+function documentFlags(driverId: string): Record<DocumentKind, boolean> {
+  const rows = db.prepare('SELECT kind FROM driver_documents WHERE driver_id = ?').all(driverId) as Array<{ kind: DocumentKind }>;
+  const kinds = new Set(rows.map((row) => row.kind));
+  return Object.fromEntries(DOCUMENT_KINDS.map((kind) => [kind, kinds.has(kind)])) as Record<DocumentKind, boolean>;
+}
+
+function driverPhotoDataUrl(driverId: string): string | undefined {
+  const row = db.prepare("SELECT mime, content FROM driver_documents WHERE driver_id = ? AND kind = 'profilePhoto'").get(driverId) as { mime: string; content: Uint8Array } | undefined;
+  return row ? `data:${row.mime};base64,${Buffer.from(row.content).toString('base64')}` : undefined;
+}
+
+function publicOpenRide(row: Record<string, unknown>) {
+  const ride = mapBookingRow(row);
+  return { ...ride, customerPhone: '', customerEmail: '', customerName: 'Passenger', specialInstructions: '' };
+}
+
+function publicCustomerBooking(row: Record<string, unknown>) {
+  const ride = mapBookingRow(row);
+  return ride.status === 'driver_offered' ? { ...ride, assignedDriver: undefined, statusNote: 'Awaiting driver acceptance.' } : ride;
+}
 
 const dbPath = path.resolve(process.env.MAARIGADI_DB_PATH || path.join(process.cwd(), 'data', 'maarigadi.db'));
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -149,6 +192,11 @@ function requireDriver(req: DriverAuthedRequest, res: Response, next: NextFuncti
   const verified = verifyDriverToken(token);
   if (!verified) {
     res.status(401).json({ error: 'Driver authentication required' });
+    return;
+  }
+  const current = db.prepare('SELECT approval_status FROM drivers WHERE id = ?').get(verified.sub) as { approval_status: string } | undefined;
+  if (!current || current.approval_status === 'blocked') {
+    res.status(403).json({ error: 'Driver account is blocked or unavailable.' });
     return;
   }
   req.driverAuth = verified;
@@ -315,12 +363,47 @@ function initDatabase(): void {
       min_hours INTEGER NOT NULL DEFAULT 1,
       driver_allowance REAL NOT NULL DEFAULT 0,
       night_charge REAL NOT NULL DEFAULT 0,
+      toll_tax REAL NOT NULL DEFAULT 0,
       extra_km_rate REAL NOT NULL DEFAULT 0,
       extra_hour_rate REAL NOT NULL DEFAULT 0,
       gst_percent REAL NOT NULL DEFAULT 5,
       is_active INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL,
       UNIQUE(vehicle_type_id, ride_category)
+    );
+
+    CREATE TABLE IF NOT EXISTS coupons (
+      code TEXT PRIMARY KEY,
+      discount_type TEXT NOT NULL,
+      discount_value REAL NOT NULL,
+      max_discount REAL NOT NULL DEFAULT 0,
+      expires_at TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS driver_documents (
+      driver_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      content BLOB NOT NULL,
+      uploaded_at TEXT NOT NULL,
+      PRIMARY KEY(driver_id, kind),
+      FOREIGN KEY(driver_id) REFERENCES drivers(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS driver_ride_rejections (
+      driver_id TEXT NOT NULL,
+      booking_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(driver_id, booking_id),
+      FOREIGN KEY(driver_id) REFERENCES drivers(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS driver_locations (
+      driver_id TEXT PRIMARY KEY,
+      latitude REAL NOT NULL,
+      longitude REAL NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY(driver_id) REFERENCES drivers(id) ON DELETE CASCADE
     );
   `);
 
@@ -337,11 +420,24 @@ function initDatabase(): void {
     ['payment_status', "TEXT NOT NULL DEFAULT 'unpaid'"],
     ['razorpay_order_id', 'TEXT'],
     ['razorpay_payment_id', 'TEXT'],
+    ['ride_started_at', 'TEXT'],
+    ['ride_completed_at', 'TEXT'],
+    ['review_rating', 'INTEGER'],
+    ['review_text', 'TEXT'],
+    ['reviewed_at', 'TEXT'],
+    ['driver_commission_percent', 'REAL'],
+    ['driver_net_earning', 'REAL'],
+    ['driver_paid_at', 'TEXT'],
+    ['cash_collected_at', 'TEXT'],
+    ['coupon_code', 'TEXT'],
+    ['discount_amount', 'REAL NOT NULL DEFAULT 0'],
   ]) {
     if (!bookingCols.some((c) => c.name === name)) db.exec(`ALTER TABLE bookings ADD COLUMN ${name} ${definition};`);
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_razorpay_order_id ON bookings(razorpay_order_id);');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_razorpay_payment_id ON bookings(razorpay_payment_id);');
+  const fareCols = db.prepare('PRAGMA table_info(fare_rules)').all() as Array<{ name: string }>;
+  if (!fareCols.some((c) => c.name === 'toll_tax')) db.exec('ALTER TABLE fare_rules ADD COLUMN toll_tax REAL NOT NULL DEFAULT 0;');
 
   const now = new Date().toISOString();
 
@@ -371,7 +467,7 @@ function seedFareRulesForVehicleType(
   timestamp: string = new Date().toISOString()
 ): void {
   const mult = vt.baseFareMultiplier || 1;
-  const outstationAllowance = vt.id === 'veh_innova' ? 400 : vt.id === 'veh_tempo' ? 500 : 350;
+  const outstationAllowance = 300;
 
   const insertRule = db.prepare(`
     INSERT OR IGNORE INTO fare_rules (
@@ -387,16 +483,16 @@ function seedFareRulesForVehicleType(
     vt.id,
     'outstation',
     'km_and_hours',
-    Math.round(200 * mult),
+    0,
     vt.ratePerKm,
-    Math.round(110 * mult),
-    150,
+    0,
+    250,
     4,
     outstationAllowance,
     0,
     vt.ratePerKm,
     Math.round(130 * mult),
-    5,
+    0,
     timestamp
   );
 
@@ -506,7 +602,7 @@ function mapDriverRow(r: Record<string, unknown>) {
     experienceYears: Number(r.experience_years),
     rating: Number(r.rating),
     badgeNumber: String(r.badge_number || ''),
-    documentsUploaded: JSON.parse(String(r.documents_json || '{}')),
+    documentsUploaded: documentFlags(String(r.id)),
     approvalStatus: String(r.approval_status) as 'pending' | 'approved' | 'declined',
     statusNote: String(r.status_note || ''),
     isAvailable: Boolean(r.is_available),
@@ -530,6 +626,7 @@ function mapFareRuleRow(r: Record<string, unknown>) {
     minHours: Number(r.min_hours),
     driverAllowance: Number(r.driver_allowance),
     nightCharge: Number(r.night_charge),
+    tollTax: Number(r.toll_tax || 0),
     extraKmRate: Number(r.extra_km_rate),
     extraHourRate: Number(r.extra_hour_rate),
     gstPercent: Number(r.gst_percent),
@@ -570,6 +667,12 @@ function mapBookingRow(r: Record<string, unknown>) {
     dispatchMode: (String(r.dispatch_mode || 'direct') === 'open' ? 'open' : 'direct') as 'direct' | 'open',
     statusNote: String(r.status_note),
     assignedDriver: r.assigned_driver_json ? JSON.parse(String(r.assigned_driver_json)) : undefined,
+    rideStartedAt: r.ride_started_at ? String(r.ride_started_at) : undefined,
+    rideCompletedAt: r.ride_completed_at ? String(r.ride_completed_at) : undefined,
+    reviewRating: r.review_rating == null ? undefined : Number(r.review_rating),
+    reviewText: r.review_text ? String(r.review_text) : undefined,
+    couponCode: r.coupon_code ? String(r.coupon_code) : undefined,
+    discountAmount: Number(r.discount_amount || 0),
   };
 }
 
@@ -651,7 +754,7 @@ const paymentOrderLocks = new Set<string>();
 // ---------------------------------------------------------------------------
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb', verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
+  app.use(express.json({ limit: '4mb', verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, engine: 'node-sqlite', timestamp: new Date().toISOString() });
@@ -700,6 +803,21 @@ async function startServer() {
       ORDER BY fr.ride_category ASC, vt.rate_per_km ASC
     `).all() as Record<string, unknown>[];
     res.json({ fareRules: rows.map(mapFareRuleRow) });
+  });
+
+  const couponDiscount = (code: string, fare: number) => {
+    const row = db.prepare('SELECT * FROM coupons WHERE code = ? AND is_active = 1').get(code.toUpperCase()) as Record<string, unknown> | undefined;
+    if (!row || (row.expires_at && String(row.expires_at) < new Date().toISOString().slice(0, 10))) return null;
+    const raw = row.discount_type === 'percent' ? Math.round(fare * Number(row.discount_value) / 100) : Number(row.discount_value);
+    return Math.min(fare, Number(row.max_discount) > 0 ? Math.min(raw, Number(row.max_discount)) : raw);
+  };
+  app.post('/api/coupons/validate', (req, res) => {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const fare = Number(req.body?.fare);
+    if (!Number.isFinite(fare) || fare <= 0) return void res.status(400).json({ error: 'Valid fare required.' });
+    const discount = couponDiscount(code, fare);
+    if (discount === null) return void res.status(404).json({ error: 'Coupon is invalid or expired.' });
+    res.json({ code, discount });
   });
 
   // Distance & Travel Duration API (Google Routes API primary + OSRM / Corridor fallback)
@@ -997,13 +1115,12 @@ async function startServer() {
       const city = String(body.city || '').trim();
       const address = String(body.address || '').trim();
       const experienceYears = Math.max(0, Math.min(60, Number(body.experienceYears || 1)));
-      // Document uploads are not supported yet; registration cannot claim files were uploaded.
-      const docs = {
-        profilePhoto: false,
-        drivingLicence: false,
-        vehicleRc: false,
-        insurance: false,
-      };
+      const documents = decodeDriverDocuments(body.documents);
+      if (REQUIRED_DOCUMENT_KINDS.some((kind) => !documents.some((doc) => doc.kind === kind))) {
+        res.status(400).json({ error: 'Driver photo, driving licence, Aadhaar, RC and insurance files are required.' });
+        return;
+      }
+      const docs = Object.fromEntries(DOCUMENT_KINDS.map((kind) => [kind, documents.some((doc) => doc.kind === kind)]));
 
       if (!fullName || mobileDigits.length !== 10 || !password || password.length < 6 || !dlNumber || !vehicleRegNumber || !city || !address) {
         res.status(400).json({ error: 'All required driver registration fields and a 6+ character password must be provided.' });
@@ -1047,11 +1164,15 @@ async function startServer() {
         now
       );
 
+      const saveDocument = db.prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?)');
+      for (const doc of documents) saveDocument.run(id, doc.kind, doc.mime, doc.bytes, now);
+
       const created = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>;
       res.status(201).json({ driver: mapDriverRow(created) });
     } catch (err) {
-      console.error('Driver registration error:', err);
-      res.status(500).json({ error: 'Failed to submit driver registration.' });
+      const badInput = err instanceof Error && /document|file type|450 KB/i.test(err.message);
+      if (!badInput) console.error('Driver registration error:', err);
+      res.status(badInput ? 400 : 500).json({ error: badInput && err instanceof Error ? err.message : 'Failed to submit driver registration.' });
     }
   });
 
@@ -1078,6 +1199,7 @@ async function startServer() {
       res.status(401).json({ error: 'Invalid mobile number or password.' });
       return;
     }
+    if (row.approval_status === 'blocked') return void res.status(403).json({ error: 'Driver account is blocked. Contact support.' });
 
     const driver = mapDriverRow(row);
     const driverToken = signDriverToken({
@@ -1097,6 +1219,55 @@ async function startServer() {
     res.json({ driver: mapDriverRow(row) });
   });
 
+  app.put('/api/driver/availability', requireDriver, (req: DriverAuthedRequest, res) => {
+    const available = req.body?.isAvailable;
+    if (typeof available !== 'boolean') return void res.status(400).json({ error: 'Choose online or offline.' });
+    const id = req.driverAuth!.sub;
+    const row = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!row || row.approval_status !== 'approved') return void res.status(403).json({ error: 'Only approved drivers can change availability.' });
+    db.prepare('UPDATE drivers SET is_available = ?, updated_at = ? WHERE id = ?').run(available ? 1 : 0, new Date().toISOString(), id);
+    res.json({ driver: mapDriverRow(db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>) });
+  });
+
+  app.post('/api/driver/documents', requireDriver, (req: DriverAuthedRequest, res) => {
+    try {
+      const documents = decodeDriverDocuments(req.body?.documents);
+      if (!documents.length) return void res.status(400).json({ error: 'Choose at least one document.' });
+      const id = req.driverAuth!.sub;
+      const activeRide = db.prepare("SELECT id FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1").get(id);
+      if (activeRide) return void res.status(409).json({ error: 'Finish your active ride before replacing documents.' });
+      const save = db.prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(driver_id, kind) DO UPDATE SET mime = excluded.mime, content = excluded.content, uploaded_at = excluded.uploaded_at');
+      for (const doc of documents) save.run(id, doc.kind, doc.mime, doc.bytes, new Date().toISOString());
+      const row = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>;
+      if (row.approval_status === 'approved') db.prepare("UPDATE drivers SET approval_status = 'pending', is_available = 0, status_note = 'Documents changed. Awaiting admin review.' WHERE id = ?").run(id);
+      res.json({ driver: mapDriverRow(db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>) });
+    } catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid document.' }); }
+  });
+
+  const sendDriverDocument = (driverId: string, kind: string, res: Response) => {
+    if (!DOCUMENT_KINDS.includes(kind as DocumentKind)) return void res.status(404).json({ error: 'Document not found.' });
+    const doc = db.prepare('SELECT mime, content FROM driver_documents WHERE driver_id = ? AND kind = ?').get(driverId, kind) as { mime: string; content: Uint8Array } | undefined;
+    if (!doc) return void res.status(404).json({ error: 'Document not found.' });
+    res.setHeader('Content-Type', doc.mime);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(Buffer.from(doc.content));
+  };
+  app.get('/api/driver/documents/:kind', requireDriver, (req: DriverAuthedRequest, res) => sendDriverDocument(req.driverAuth!.sub, String(req.params.kind), res));
+  app.get('/api/admin/drivers/:id/documents/:kind', requireAdmin, (req, res) => sendDriverDocument(String(req.params.id), String(req.params.kind), res));
+
+  app.put('/api/driver/location', requireDriver, (req: DriverAuthedRequest, res) => {
+    const lat = Number(req.body?.latitude), lng = Number(req.body?.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return void res.status(400).json({ error: 'Invalid location.' });
+    const id = req.driverAuth!.sub;
+    const driver = db.prepare('SELECT approval_status FROM drivers WHERE id = ?').get(id) as { approval_status: string } | undefined;
+    if (driver?.approval_status !== 'approved') return void res.status(403).json({ error: 'Driver account is not approved.' });
+    const active = db.prepare("SELECT id FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_assigned', 'in_progress') LIMIT 1").get(id);
+    if (!active) return void res.status(409).json({ error: 'Location sharing requires an active assigned ride.' });
+    db.prepare('INSERT INTO driver_locations (driver_id, latitude, longitude, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(driver_id) DO UPDATE SET latitude = excluded.latitude, longitude = excluded.longitude, updated_at = excluded.updated_at').run(id, lat, lng, new Date().toISOString());
+    res.json({ ok: true });
+  });
+
   // Driver Open Rides Broadcast Feed (nearby drivers matching registered city)
   app.get('/api/driver/open-rides', requireDriver, (req: DriverAuthedRequest, res) => {
     const driverId = req.driverAuth!.sub;
@@ -1109,20 +1280,20 @@ async function startServer() {
     const driverCity = String(drv.city || '');
     const approvalStatus = String(drv.approval_status || 'pending');
     const driverApproved = approvalStatus === 'approved';
-    if (!driverApproved) {
+    if (!driverApproved || !Boolean(drv.is_available)) {
       res.json({ rides: [], openRides: [], driverCity, approvalStatus, driverApproved: false });
       return;
     }
 
     const rows = db
       .prepare(
-        "SELECT * FROM bookings WHERE status = 'pending_driver_assignment' AND dispatch_mode = 'open' AND assigned_driver_id IS NULL ORDER BY created_at DESC"
+        "SELECT * FROM bookings WHERE status = 'pending_driver_assignment' AND dispatch_mode = 'open' AND assigned_driver_id IS NULL AND id NOT IN (SELECT booking_id FROM driver_ride_rejections WHERE driver_id = ?) ORDER BY created_at DESC"
       )
-      .all() as Record<string, unknown>[];
+      .all(driverId) as Record<string, unknown>[];
 
     const nearby = rows
       .filter((r) => cityMatchesNearby(driverCity, String(r.pickup_city || '')))
-      .map(mapBookingRow);
+      .map(publicOpenRide);
 
     res.json({ rides: nearby, openRides: nearby, driverCity, approvalStatus, driverApproved: true });
   });
@@ -1130,10 +1301,12 @@ async function startServer() {
   // Driver Assigned Rides Roster (Direct + Accepted Open Rides)
   app.get('/api/driver/my-rides', requireDriver, (req: DriverAuthedRequest, res) => {
     const driverId = req.driverAuth!.sub;
+    const driver = db.prepare('SELECT approval_status FROM drivers WHERE id = ?').get(driverId) as { approval_status: string } | undefined;
+    if (driver?.approval_status !== 'approved') return void res.json({ rides: [] });
     const rows = db
       .prepare('SELECT * FROM bookings WHERE assigned_driver_id = ? ORDER BY created_at DESC')
       .all(driverId) as Record<string, unknown>[];
-    res.json({ rides: rows.map(mapBookingRow) });
+    res.json({ rides: rows.map((row) => row.status === 'driver_offered' ? publicOpenRide(row) : mapBookingRow(row)) });
   });
 
   // Atomic First-Come-First-Served Open Ride Acceptance (Guarantees only ONE driver can claim)
@@ -1146,7 +1319,7 @@ async function startServer() {
       res.status(404).json({ error: 'Driver account not found.' });
       return;
     }
-    if (String(drv.approval_status) !== 'approved') {
+    if (String(drv.approval_status) !== 'approved' || !Boolean(drv.is_available)) {
       res.status(403).json({ error: 'Only admin-approved drivers can accept open rides.' });
       return;
     }
@@ -1155,6 +1328,12 @@ async function startServer() {
     if (!existingBk) {
       res.status(404).json({ error: 'Ride not found.' });
       return;
+    }
+
+    if (existingBk.status === 'driver_offered' && existingBk.assigned_driver_id === driverId) {
+      const updated = db.prepare("UPDATE bookings SET status = 'driver_assigned', status_note = 'Direct ride offer accepted by driver.' WHERE id = ? AND status = 'driver_offered' AND assigned_driver_id = ?").run(bookingId, driverId);
+      if (updated.changes !== 1) return void res.status(409).json({ error: 'Ride offer is no longer available.' });
+      return void res.json({ booking: mapBookingRow(db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>) });
     }
 
     if (!cityMatchesNearby(String(drv.city || ''), String(existingBk.pickup_city || ''))) {
@@ -1171,12 +1350,16 @@ async function startServer() {
       res.status(400).json({ error: 'This ride is not currently open for broadcast acceptance.' });
       return;
     }
+    if (db.prepare('SELECT 1 FROM driver_ride_rejections WHERE driver_id = ? AND booking_id = ?').get(driverId, bookingId)) {
+      return void res.status(409).json({ error: 'You rejected this ride.' });
+    }
 
     const assignedDriver = {
       id: String(drv.id),
       name: String(drv.full_name),
       phone: normalizePhone(String(drv.mobile)),
       rating: Number(drv.rating),
+      driverPhotoUrl: driverPhotoDataUrl(driverId),
       vehicleNumber: String(drv.vehicle_reg_number),
       vehicleModel: `${String(drv.vehicle_category).toUpperCase()} (${String(drv.vehicle_reg_number)})`,
       badgeNumber: String(drv.badge_number || ''),
@@ -1209,19 +1392,31 @@ async function startServer() {
     res.json({ booking: mapBookingRow(updated) });
   });
 
+  app.post('/api/driver/rides/:id/reject', requireDriver, (req: DriverAuthedRequest, res) => {
+    const id = String(req.params.id);
+    const direct = db.prepare("UPDATE bookings SET status = 'pending_driver_assignment', assigned_driver_id = NULL, assigned_driver_json = NULL, status_note = 'Direct ride offer rejected by driver.' WHERE id = ? AND status = 'driver_offered' AND assigned_driver_id = ?").run(id, req.driverAuth!.sub);
+    if (direct.changes === 1) return void res.json({ ok: true });
+    const ride = db.prepare("SELECT id FROM bookings WHERE id = ? AND status = 'pending_driver_assignment' AND dispatch_mode = 'open' AND assigned_driver_id IS NULL").get(id);
+    if (!ride) return void res.status(409).json({ error: 'Ride is no longer open.' });
+    db.prepare('INSERT OR IGNORE INTO driver_ride_rejections (driver_id, booking_id, created_at) VALUES (?, ?, ?)').run(req.driverAuth!.sub, id, new Date().toISOString());
+    res.json({ ok: true });
+  });
+
   // Allow assigned driver to mark an accepted ride completed
   app.patch('/api/driver/rides/:id/status', requireDriver, (req: DriverAuthedRequest, res) => {
     const driverId = req.driverAuth!.sub;
     const bookingId = String(req.params.id);
     const status = String((req.body || {}).status || '').trim();
-    if (status !== 'completed') {
-      res.status(400).json({ error: 'Drivers can only mark assigned rides as completed.' });
+    if (!['in_progress', 'completed'].includes(status)) {
+      res.status(400).json({ error: 'Drivers can only start or complete assigned rides.' });
       return;
     }
-
-    const upd = db
-      .prepare("UPDATE bookings SET status = 'completed', status_note = ? WHERE id = ? AND assigned_driver_id = ? AND status = 'driver_assigned'")
-      .run('Trip marked Completed by assigned chauffeur.', bookingId, driverId);
+    const rideRow = db.prepare('SELECT fare_breakdown_json FROM bookings WHERE id = ? AND assigned_driver_id = ?').get(bookingId, driverId) as { fare_breakdown_json: string } | undefined;
+    const fare = rideRow ? Number((JSON.parse(rideRow.fare_breakdown_json) as { totalFare: number }).totalFare) : 0;
+    const netEarning = fare - Math.round(fare * DRIVER_COMMISSION_PERCENT / 100);
+    const upd = status === 'in_progress'
+      ? db.prepare("UPDATE bookings SET status = 'in_progress', ride_started_at = ?, status_note = 'Trip started by driver.' WHERE id = ? AND assigned_driver_id = ? AND status = 'driver_assigned'").run(new Date().toISOString(), bookingId, driverId)
+      : db.prepare("UPDATE bookings SET status = 'completed', ride_completed_at = ?, driver_commission_percent = ?, driver_net_earning = ?, status_note = 'Trip completed by driver.' WHERE id = ? AND assigned_driver_id = ? AND status = 'in_progress'").run(new Date().toISOString(), DRIVER_COMMISSION_PERCENT, netEarning, bookingId, driverId);
 
     if (upd.changes !== 1) {
       res.status(409).json({ error: 'Only an active assigned ride can be completed.' });
@@ -1230,6 +1425,23 @@ async function startServer() {
 
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
     res.json({ booking: mapBookingRow(updated) });
+  });
+
+  app.get('/api/driver/earnings', requireDriver, (req: DriverAuthedRequest, res) => {
+    const rows = db.prepare("SELECT * FROM bookings WHERE assigned_driver_id = ? AND status = 'completed' ORDER BY COALESCE(ride_completed_at, created_at) DESC").all(req.driverAuth!.sub) as Record<string, unknown>[];
+    const rides = rows.map((row) => {
+      const fare = Number((JSON.parse(String(row.fare_breakdown_json)) as { totalFare: number }).totalFare);
+      const percent = row.driver_commission_percent == null ? DRIVER_COMMISSION_PERCENT : Number(row.driver_commission_percent);
+      const commission = Math.round(fare * percent / 100);
+      const netEarning = row.driver_net_earning == null ? fare - commission : Number(row.driver_net_earning);
+      return { bookingId: String(row.id), completedAt: String(row.ride_completed_at || row.created_at), fare, commission, netEarning, paymentMethod: String(row.payment_method), settledAt: row.payment_method === 'cash' ? String(row.cash_collected_at || '') : String(row.driver_paid_at || '') };
+    });
+    res.json({ commissionPercent: DRIVER_COMMISSION_PERCENT, rides, netTotal: rides.reduce((sum, ride) => sum + ride.netEarning, 0), onlinePayable: rides.filter((ride) => ride.paymentMethod === 'online' && !ride.settledAt).reduce((sum, ride) => sum + ride.netEarning, 0), cashCommissionDue: rides.filter((ride) => ride.paymentMethod === 'cash' && !ride.settledAt).reduce((sum, ride) => sum + ride.commission, 0) });
+  });
+
+  app.get('/api/driver/reviews', requireDriver, (req: DriverAuthedRequest, res) => {
+    const rows = db.prepare('SELECT id, review_rating, review_text, reviewed_at FROM bookings WHERE assigned_driver_id = ? AND review_rating IS NOT NULL ORDER BY reviewed_at DESC').all(req.driverAuth!.sub) as Array<{ id: string; review_rating: number; review_text: string | null; reviewed_at: string }>;
+    res.json({ reviews: rows.map((row) => ({ bookingId: row.id, rating: row.review_rating, review: row.review_text || '', reviewedAt: row.reviewed_at })) });
   });
 
   // Customer Login / Upsert
@@ -1279,7 +1491,30 @@ async function startServer() {
       return;
     }
     const rows = db.prepare('SELECT * FROM bookings WHERE customer_phone = ? ORDER BY created_at DESC').all(phone) as Record<string, unknown>[];
-    res.json({ bookings: rows.map(mapBookingRow) });
+    res.json({ bookings: rows.map(publicCustomerBooking) });
+  });
+
+  app.get('/api/bookings/:id/driver-location', (req, res) => {
+    const phone = normalizePhone(String(req.query.phone || ''));
+    const row = db.prepare('SELECT assigned_driver_id, status FROM bookings WHERE id = ? AND customer_phone = ?').get(String(req.params.id), phone) as { assigned_driver_id: string | null; status: string } | undefined;
+    if (!row || !row.assigned_driver_id || !['driver_assigned', 'in_progress'].includes(row.status)) return void res.status(404).json({ error: 'Active driver location not available.' });
+    const location = db.prepare('SELECT latitude, longitude, updated_at FROM driver_locations WHERE driver_id = ?').get(row.assigned_driver_id) as { latitude: number; longitude: number; updated_at: string } | undefined;
+    if (!location || Date.now() - Date.parse(location.updated_at) > 120_000) return void res.json({ location: null });
+    res.json({ location: { latitude: location.latitude, longitude: location.longitude, updatedAt: location.updated_at } });
+  });
+
+  app.post('/api/bookings/:id/review', (req, res) => {
+    const phone = normalizePhone(String(req.body?.phone || ''));
+    const rating = Number(req.body?.rating);
+    const review = String(req.body?.review || '').trim();
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5 || review.length > 1000) return void res.status(400).json({ error: 'Choose 1–5 stars and keep the review under 1000 characters.' });
+    const row = db.prepare("SELECT * FROM bookings WHERE id = ? AND customer_phone = ? AND status = 'completed' AND assigned_driver_id IS NOT NULL").get(String(req.params.id), phone) as Record<string, unknown> | undefined;
+    if (!row) return void res.status(404).json({ error: 'Completed booking not found.' });
+    if (row.review_rating != null) return void res.status(409).json({ error: 'This ride already has a review.' });
+    db.prepare('UPDATE bookings SET review_rating = ?, review_text = ?, reviewed_at = ? WHERE id = ?').run(rating, review, new Date().toISOString(), String(row.id));
+    const avg = db.prepare('SELECT AVG(review_rating) AS rating FROM bookings WHERE assigned_driver_id = ? AND review_rating IS NOT NULL').get(String(row.assigned_driver_id)) as { rating: number };
+    db.prepare('UPDATE drivers SET rating = ? WHERE id = ?').run(Math.round(avg.rating * 10) / 10, String(row.assigned_driver_id));
+    res.json({ booking: mapBookingRow(db.prepare('SELECT * FROM bookings WHERE id = ?').get(String(row.id)) as Record<string, unknown>) });
   });
 
   // Create Booking
@@ -1349,27 +1584,33 @@ async function startServer() {
         ? mapFareRuleRow(ruleRow)
         : {
             billingMode: (category === 'outstation' ? 'km_and_hours' : 'hours') as 'km_and_hours' | 'hours',
-            baseFare: Math.round((category === 'outstation' ? 200 : 350) * mult),
+            baseFare: category === 'outstation' ? 0 : Math.round(350 * mult),
             perKmRate: category === 'outstation' ? vehicle.ratePerKm : 0,
             perHourRate:
               category === 'outstation'
-                ? Math.round(110 * mult)
+                ? 0
                 : category === 'airport'
                 ? Math.round(280 * mult)
                 : Math.round(240 * mult),
-            minKm: category === 'outstation' ? 150 : 0,
+            minKm: category === 'outstation' ? 250 : 0,
             minHours: category === 'airport' ? 2 : 4,
-            driverAllowance: category === 'outstation' ? 350 : 150,
+            driverAllowance: category === 'outstation' ? 300 : 150,
             nightCharge: 0,
+            tollTax: 0,
             extraKmRate: vehicle.ratePerKm,
             extraHourRate: Math.round((category === 'outstation' ? 130 : category === 'airport' ? 300 : 260) * mult),
-            gstPercent: 5,
+            gstPercent: category === 'outstation' ? 0 : 5,
           };
 
-      const billableKm =
-        rule.billingMode === 'km_and_hours'
-          ? Math.max(Math.max(1, distanceKm), rule.minKm || 0)
-          : Math.max(0, distanceKm);
+      let tripDays = tripType === 'round-trip' ? 2 : 1;
+      if (tripType === 'round-trip' && body.pickupDate && body.returnDate) {
+        const start = Date.parse(`${String(body.pickupDate)}T00:00:00Z`);
+        const end = Date.parse(`${String(body.returnDate)}T00:00:00Z`);
+        if (Number.isFinite(start) && Number.isFinite(end) && end >= start) tripDays = Math.max(2, Math.round((end - start) / 86400000) + 1);
+      }
+      const billableKm = category === 'outstation'
+        ? tripType === 'round-trip' ? Math.max(distanceKm, Math.max(250, rule.minKm || 0) * tripDays) : distanceKm
+        : rule.billingMode === 'km_and_hours' ? Math.max(1, distanceKm, rule.minKm || 0) : Math.max(0, distanceKm);
 
       let pkgMinHours = rule.minHours || 1;
       if (category === 'local') {
@@ -1381,10 +1622,10 @@ async function startServer() {
       }
       const billableHours = Math.max(Math.max(1, estimatedHours), pkgMinHours);
 
-      const baseFare = Math.round(rule.baseFare || 0);
+      const baseFare = category === 'outstation' ? 0 : Math.round(rule.baseFare || 0);
       let distanceCharge = 0;
       let extraKmCharged = 0;
-      if (rule.billingMode === 'km_and_hours') {
+      if (category === 'outstation' || rule.billingMode === 'km_and_hours') {
         distanceCharge = Math.round(billableKm * (rule.perKmRate || 0));
       } else if ((rule.perKmRate || 0) > 0) {
         distanceCharge = Math.round(billableKm * (rule.perKmRate || 0));
@@ -1405,26 +1646,22 @@ async function startServer() {
         }
       }
 
-      const hourlyCharge = Math.round(billableHours * (rule.perHourRate || 0));
+      const hourlyCharge = category === 'outstation' ? 0 : Math.round(billableHours * (rule.perHourRate || 0));
 
-      let allowanceMultiplier = 1;
-      if (tripType === 'round-trip') {
-        allowanceMultiplier = 2;
-        if (body.pickupDate && body.returnDate) {
-          const s = new Date(`${String(body.pickupDate)}T00:00:00Z`).getTime();
-          const e = new Date(`${String(body.returnDate)}T00:00:00Z`).getTime();
-          if (Number.isFinite(s) && Number.isFinite(e) && e >= s) {
-            allowanceMultiplier = Math.max(2, Math.round((e - s) / 86400000) + 1);
-          }
-        }
-      }
-      const driverAllowance = Math.round((rule.driverAllowance || 0) * allowanceMultiplier);
-      const nightCharge = Math.round(rule.nightCharge || 0);
+      const driverAllowance = Math.round((rule.driverAllowance || 0) * tripDays);
+      const pickupTimeMatch = /^\s*(\d{1,2}):\d{2}\s*(AM|PM)?/i.exec(String(body.pickupTime || ''));
+      const pickupHour = pickupTimeMatch ? Number(pickupTimeMatch[1]) % (pickupTimeMatch[2] ? 12 : 24) + (pickupTimeMatch[2]?.toUpperCase() === 'PM' ? 12 : 0) : NaN;
+      const nightCharge = Number.isFinite(pickupHour) && (pickupHour >= 23 || pickupHour < 5) ? Math.round(rule.nightCharge || 0) : 0;
+      const tollTax = category === 'outstation' ? Math.round(rule.tollTax || 0) : 0;
 
-      const subtotal = baseFare + distanceCharge + hourlyCharge + driverAllowance + nightCharge;
-      const gstPercent = Number(rule.gstPercent ?? 5);
+      const subtotal = baseFare + distanceCharge + hourlyCharge + driverAllowance + nightCharge + tollTax;
+      const gstPercent = category === 'outstation' ? 0 : Number(rule.gstPercent ?? 5);
       const gstAmount = Math.round(subtotal * (gstPercent / 100));
-      const totalFare = subtotal + gstAmount;
+      const grossFare = subtotal + gstAmount;
+      const couponCode = String(body.couponCode || '').trim().toUpperCase();
+      const discountAmount = couponCode ? couponDiscount(couponCode, grossFare) : 0;
+      if (discountAmount === null) return void res.status(400).json({ error: 'Coupon is invalid or expired.' });
+      const totalFare = grossFare - discountAmount;
 
       const customerName = String(body.customerName || '').trim();
       const customerPhone = normalizePhone(String(body.customerPhone || ''));
@@ -1459,7 +1696,10 @@ async function startServer() {
         hourlyCharge,
         driverAllowance,
         nightCharge,
+        tollTax,
         gstAmount,
+        discountAmount,
+        couponCode: couponCode || undefined,
         totalFare,
         extraKmRate: rule.extraKmRate || rule.perKmRate || vehicle.ratePerKm,
         extraHourRate: rule.extraHourRate || rule.perHourRate,
@@ -1478,8 +1718,8 @@ async function startServer() {
           destination_city, destination_address, pickup_date, pickup_time, return_date, return_time,
           passengers, luggage, flight_number, vehicle_type_id, vehicle_json, estimated_distance_km, estimated_hours,
           fare_breakdown_json, customer_id, customer_name, customer_phone, customer_email,
-          special_instructions, status, status_note, payment_method, payment_status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          special_instructions, status, status_note, payment_method, payment_status, coupon_code, discount_amount
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         bookingId,
         now,
@@ -1509,7 +1749,9 @@ async function startServer() {
         paymentMethod === 'online' ? 'pending_payment' : 'pending_driver_assignment',
         paymentMethod === 'online' ? 'Awaiting online payment.' : 'Booking request registered! Our operations desk will manually verify route details and assign a verified driver shortly.',
         paymentMethod,
-        paymentMethod === 'online' ? 'pending' : 'unpaid'
+        paymentMethod === 'online' ? 'pending' : 'unpaid',
+        couponCode || null,
+        discountAmount
       );
 
       const saved = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
@@ -1637,7 +1879,7 @@ async function startServer() {
       res.status(409).json({ error: 'Please contact support to cancel an online payment booking and arrange a refund.' });
       return;
     }
-    const updatedCount = db.prepare("UPDATE bookings SET status = 'cancelled', status_note = ? WHERE id = ? AND customer_phone = ? AND status IN ('pending_payment', 'pending_driver_assignment', 'driver_assigned')")
+    const updatedCount = db.prepare("UPDATE bookings SET status = 'cancelled', status_note = ?, assigned_driver_id = CASE WHEN status = 'driver_offered' THEN NULL ELSE assigned_driver_id END, assigned_driver_json = CASE WHEN status = 'driver_offered' THEN NULL ELSE assigned_driver_json END WHERE id = ? AND customer_phone = ? AND status IN ('pending_payment', 'pending_driver_assignment', 'driver_offered', 'driver_assigned')")
       .run(`Cancelled by customer: ${reason}`, bookingId, phone).changes;
     if (updatedCount !== 1) {
       res.status(409).json({ error: 'This booking can no longer be cancelled.' });
@@ -1779,7 +2021,7 @@ async function startServer() {
     const q = String(req.query.q || '').trim().toLowerCase();
 
     let rows: Record<string, unknown>[];
-    if (statusFilter && ['pending', 'approved', 'declined'].includes(statusFilter)) {
+    if (statusFilter && ['pending', 'approved', 'declined', 'blocked'].includes(statusFilter)) {
       rows = db.prepare('SELECT * FROM drivers WHERE approval_status = ? ORDER BY applied_at DESC').all(statusFilter) as Record<string, unknown>[];
     } else {
       rows = db.prepare('SELECT * FROM drivers ORDER BY applied_at DESC').all() as Record<string, unknown>[];
@@ -1822,9 +2064,9 @@ async function startServer() {
       const city = String(body.city || '').trim();
       const address = String(body.address || '').trim();
       const experienceYears = Math.max(0, Math.min(60, Number(body.experienceYears || 2)));
-      const approvalStatus = ['pending', 'approved', 'declined'].includes(String(body.approvalStatus))
+      const approvalStatus = ['pending', 'declined'].includes(String(body.approvalStatus))
         ? String(body.approvalStatus)
-        : 'approved';
+        : 'pending';
       const badgeNumber = String(body.badgeNumber || `CH-${city.slice(0, 2).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`).trim();
 
       if (!fullName || mobileDigits.length !== 10 || !dlNumber || !vehicleRegNumber || !password || password.length < 6) {
@@ -1900,10 +2142,17 @@ async function startServer() {
     const experienceYears = Math.max(0, Math.min(60, Number(body.experienceYears ?? existing.experience_years)));
     const rating = Math.max(1, Math.min(5, Number(body.rating ?? existing.rating)));
     const badgeNumber = String(body.badgeNumber ?? existing.badge_number).trim();
-    const isAvailable = body.isAvailable !== undefined ? (body.isAvailable ? 1 : 0) : Number(existing.is_available);
-    const approvalStatus = ['pending', 'approved', 'declined'].includes(String(body.approvalStatus))
+    const approvalStatus = ['pending', 'approved', 'declined', 'blocked'].includes(String(body.approvalStatus))
       ? String(body.approvalStatus)
       : String(existing.approval_status);
+    if (approvalStatus === 'blocked' && db.prepare("SELECT 1 FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1").get(id)) return void res.status(409).json({ error: 'Reassign or finish the active ride before blocking this driver.' });
+    const isAvailable = approvalStatus === 'approved'
+      ? body.isAvailable !== undefined ? (body.isAvailable ? 1 : 0) : existing.approval_status === 'approved' ? Number(existing.is_available) : 1
+      : 0;
+    if (approvalStatus === 'approved' && REQUIRED_DOCUMENT_KINDS.some((kind) => !documentFlags(id)[kind])) {
+      res.status(409).json({ error: 'Driver must upload photo, licence, Aadhaar, RC and insurance before approval.' });
+      return;
+    }
     const statusNote = String(body.statusNote ?? existing.status_note ?? '');
     const now = new Date().toISOString();
 
@@ -1958,8 +2207,15 @@ async function startServer() {
 
     const body = req.body || {};
     const approvalStatus = String(body.approvalStatus || '');
-    if (!['pending', 'approved', 'declined'].includes(approvalStatus)) {
-      res.status(400).json({ error: 'approvalStatus must be pending, approved, or declined.' });
+    if (!['pending', 'approved', 'declined', 'blocked'].includes(approvalStatus)) {
+      res.status(400).json({ error: 'Invalid driver status.' });
+      return;
+    }
+    if (approvalStatus === 'blocked' && db.prepare("SELECT 1 FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1").get(id)) {
+      return void res.status(409).json({ error: 'Reassign or finish the active ride before blocking this driver.' });
+    }
+    if (approvalStatus === 'approved' && REQUIRED_DOCUMENT_KINDS.some((kind) => !documentFlags(id)[kind])) {
+      res.status(409).json({ error: 'Driver must upload photo, licence, Aadhaar, RC and insurance before approval.' });
       return;
     }
 
@@ -1968,6 +2224,8 @@ async function startServer() {
         ? 'Approved by MaariGadi Admin. Driver portal access activated.'
         : approvalStatus === 'declined'
         ? 'Registration declined by Admin compliance review.'
+        : approvalStatus === 'blocked'
+        ? 'Driver blocked by Admin.'
         : 'Moved back to pending verification queue.';
 
     const statusNote = String(body.statusNote || defaultNote).trim();
@@ -2190,6 +2448,30 @@ async function startServer() {
   });
 
   // 3d. FARE CALCULATION CONFIGURATION (KM & Hours for Outstation, Hourly for Local & Airport)
+  app.get('/api/admin/coupons', requireAdmin, (_req, res) => {
+    const rows = db.prepare('SELECT * FROM coupons ORDER BY created_at DESC').all() as Record<string, unknown>[];
+    res.json({ coupons: rows.map((r) => ({ code: r.code, discountType: r.discount_type, discountValue: Number(r.discount_value), maxDiscount: Number(r.max_discount), expiresAt: r.expires_at || '', isActive: Boolean(r.is_active) })) });
+  });
+  app.post('/api/admin/coupons', requireAdmin, (req, res) => {
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    const type = String(req.body?.discountType || '');
+    const value = Number(req.body?.discountValue);
+    const cap = Number(req.body?.maxDiscount || 0);
+    const expiry = String(req.body?.expiresAt || '').trim();
+    if (!/^[A-Z0-9_-]{3,24}$/.test(code) || !['fixed', 'percent'].includes(type) || !Number.isFinite(value) || value <= 0 || (type === 'percent' && value > 100) || !Number.isFinite(cap) || cap < 0 || (expiry && !/^\d{4}-\d{2}-\d{2}$/.test(expiry))) return void res.status(400).json({ error: 'Check coupon code, discount and expiry.' });
+    try {
+      db.prepare('INSERT INTO coupons (code, discount_type, discount_value, max_discount, expires_at, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)').run(code, type, value, cap, expiry || null, new Date().toISOString());
+      res.status(201).json({ ok: true });
+    } catch { res.status(409).json({ error: 'Coupon code already exists.' }); }
+  });
+  app.patch('/api/admin/coupons/:code', requireAdmin, (req, res) => {
+    const code = String(req.params.code).toUpperCase();
+    if (typeof req.body?.isActive !== 'boolean') return void res.status(400).json({ error: 'isActive must be boolean.' });
+    const result = db.prepare('UPDATE coupons SET is_active = ? WHERE code = ?').run(req.body.isActive ? 1 : 0, code);
+    if (!result.changes) return void res.status(404).json({ error: 'Coupon not found.' });
+    res.json({ ok: true });
+  });
+
   app.get('/api/admin/fare-rules', requireAdmin, (_req, res) => {
     const rows = db.prepare(`
       SELECT fr.*, vt.name as vehicle_type_name, vt.slug as vehicle_slug
@@ -2237,6 +2519,7 @@ async function startServer() {
       const minHours = Math.round(num(body.minHours, 1, 1, 720));
       const driverAllowance = num(body.driverAllowance, 0);
       const nightCharge = num(body.nightCharge, 0);
+      const tollTax = num(body.tollTax, 0);
       const extraKmRate = num(body.extraKmRate, perKmRate);
       const extraHourRate = num(body.extraHourRate, perHourRate);
       const gstPercent = num(body.gstPercent, 5, 0, 50);
@@ -2253,24 +2536,24 @@ async function startServer() {
         db.prepare(`
           UPDATE fare_rules SET
             billing_mode = ?, base_fare = ?, per_km_rate = ?, per_hour_rate = ?,
-            min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?,
+            min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?, toll_tax = ?,
             extra_km_rate = ?, extra_hour_rate = ?, gst_percent = ?, is_active = ?, updated_at = ?
           WHERE id = ?
         `).run(
           billingMode, baseFare, perKmRate, perHourRate,
-          minKm, minHours, driverAllowance, nightCharge,
+          minKm, minHours, driverAllowance, nightCharge, tollTax,
           extraKmRate, extraHourRate, gstPercent, isActive, now, ruleId
         );
       } else {
         db.prepare(`
           INSERT INTO fare_rules (
             id, vehicle_type_id, ride_category, billing_mode, base_fare, per_km_rate, per_hour_rate,
-            min_km, min_hours, driver_allowance, night_charge, extra_km_rate, extra_hour_rate,
+            min_km, min_hours, driver_allowance, night_charge, toll_tax, extra_km_rate, extra_hour_rate,
             gst_percent, is_active, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           ruleId, vehicleTypeId, rideCategory, billingMode, baseFare, perKmRate, perHourRate,
-          minKm, minHours, driverAllowance, nightCharge, extraKmRate, extraHourRate,
+          minKm, minHours, driverAllowance, nightCharge, tollTax, extraKmRate, extraHourRate,
           gstPercent, isActive, now
         );
       }
@@ -2316,6 +2599,7 @@ async function startServer() {
     const minHours = Math.round(num(body.minHours, Number(existing.min_hours), 1, 720));
     const driverAllowance = num(body.driverAllowance, Number(existing.driver_allowance));
     const nightCharge = num(body.nightCharge, Number(existing.night_charge));
+    const tollTax = num(body.tollTax, Number(existing.toll_tax || 0));
     const extraKmRate = num(body.extraKmRate, Number(existing.extra_km_rate));
     const extraHourRate = num(body.extraHourRate, Number(existing.extra_hour_rate));
     const gstPercent = num(body.gstPercent, Number(existing.gst_percent), 0, 50);
@@ -2325,12 +2609,12 @@ async function startServer() {
     db.prepare(`
       UPDATE fare_rules SET
         billing_mode = ?, base_fare = ?, per_km_rate = ?, per_hour_rate = ?,
-        min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?,
+        min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?, toll_tax = ?,
         extra_km_rate = ?, extra_hour_rate = ?, gst_percent = ?, is_active = ?, updated_at = ?
       WHERE id = ?
     `).run(
       billingMode, baseFare, perKmRate, perHourRate,
-      minKm, minHours, driverAllowance, nightCharge,
+      minKm, minHours, driverAllowance, nightCharge, tollTax,
       extraKmRate, extraHourRate, gstPercent, isActive, now, id
     );
 
@@ -2540,6 +2824,45 @@ async function startServer() {
     res.json({ bookings });
   });
 
+  app.get('/api/admin/payments', requireAdmin, (_req, res) => {
+    const rows = db.prepare("SELECT b.*, d.full_name AS driver_name FROM bookings b LEFT JOIN drivers d ON d.id = b.assigned_driver_id ORDER BY b.created_at DESC").all() as Record<string, unknown>[];
+    const payments = rows.map((row) => {
+      const fare = Number((JSON.parse(String(row.fare_breakdown_json)) as { totalFare: number }).totalFare || 0);
+      const completed = row.status === 'completed';
+      const commissionPercent = Number(row.driver_commission_percent ?? DRIVER_COMMISSION_PERCENT);
+      const commission = completed ? fare - Number(row.driver_net_earning ?? (fare - Math.round(fare * commissionPercent / 100))) : 0;
+      const driverNet = completed ? fare - commission : 0;
+      return {
+        bookingId: String(row.id), createdAt: String(row.created_at), customerName: String(row.customer_name),
+        driverName: row.driver_name ? String(row.driver_name) : '', status: String(row.status),
+        paymentMethod: String(row.payment_method), paymentStatus: String(row.payment_status),
+        fare, commission, driverNet, cashCollectedAt: row.cash_collected_at || null, driverPaidAt: row.driver_paid_at || null,
+      };
+    });
+    const completed = payments.filter((p) => p.status === 'completed');
+    const online = payments.filter((p) => p.paymentMethod === 'online' && p.paymentStatus === 'paid');
+    const cash = completed.filter((p) => p.paymentMethod === 'cash');
+    res.json({ payments, summary: {
+      onlineReceived: online.reduce((sum, p) => sum + p.fare, 0),
+      cashCommissionReceived: cash.filter((p) => p.cashCollectedAt).reduce((sum, p) => sum + p.commission, 0),
+      cashCommissionDue: cash.filter((p) => !p.cashCollectedAt).reduce((sum, p) => sum + p.commission, 0),
+      driverPayable: completed.filter((p) => p.paymentMethod === 'online' && p.paymentStatus === 'paid' && !p.driverPaidAt).reduce((sum, p) => sum + p.driverNet, 0),
+      driverPaid: completed.filter((p) => p.paymentMethod === 'online' && p.driverPaidAt).reduce((sum, p) => sum + p.driverNet, 0),
+    } });
+  });
+
+  app.patch('/api/admin/payments/:id/settlement', requireAdmin, (req, res) => {
+    const row = db.prepare('SELECT status, payment_method, payment_status, driver_paid_at, cash_collected_at FROM bookings WHERE id = ?').get(String(req.params.id)) as Record<string, unknown> | undefined;
+    if (!row || row.status !== 'completed') return void res.status(409).json({ error: 'Only completed rides can be settled.' });
+    const kind = String(req.body?.kind || '');
+    if (kind === 'driver_paid' && row.payment_method === 'online' && row.payment_status === 'paid' && !row.driver_paid_at) {
+      db.prepare('UPDATE bookings SET driver_paid_at = ? WHERE id = ? AND driver_paid_at IS NULL').run(new Date().toISOString(), String(req.params.id));
+    } else if (kind === 'cash_commission_collected' && row.payment_method === 'cash' && !row.cash_collected_at) {
+      db.prepare('UPDATE bookings SET cash_collected_at = ? WHERE id = ? AND cash_collected_at IS NULL').run(new Date().toISOString(), String(req.params.id));
+    } else return void res.status(409).json({ error: 'This settlement is not applicable or was already recorded.' });
+    res.json({ ok: true });
+  });
+
   app.patch('/api/admin/bookings/:id/status', requireAdmin, (req, res) => {
     const bookingId = String(req.params.id);
     const bk = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown> | undefined;
@@ -2558,10 +2881,12 @@ async function startServer() {
       res.status(409).json({ error: 'Resolve the online payment and refund before cancelling this booking.' });
       return;
     }
-    if (!['pending_driver_assignment', 'driver_assigned', 'completed', 'cancelled'].includes(status)) {
+    if (!['pending_driver_assignment', 'driver_offered', 'driver_assigned', 'in_progress', 'completed', 'cancelled'].includes(status)) {
       res.status(400).json({ error: 'Invalid ride status.' });
       return;
     }
+    if (['driver_offered', 'driver_assigned', 'in_progress'].includes(status)) return void res.status(409).json({ error: 'Use driver assignment, acceptance or start actions for this status.' });
+    if (status === 'completed' && (!bk.assigned_driver_id || !['driver_assigned', 'in_progress'].includes(String(bk.status)))) return void res.status(409).json({ error: 'An accepted ride is required before completion.' });
 
     const defaultNote =
       status === 'pending_driver_assignment'
@@ -2578,8 +2903,10 @@ async function startServer() {
       db.prepare("UPDATE bookings SET status = ?, dispatch_mode = 'direct', status_note = ?, assigned_driver_id = NULL, assigned_driver_json = NULL WHERE id = ?")
         .run(status, statusNote, bookingId);
     } else {
-      db.prepare('UPDATE bookings SET status = ?, status_note = ? WHERE id = ?')
-        .run(status, statusNote, bookingId);
+      const fare = Number((JSON.parse(String(bk.fare_breakdown_json)) as { totalFare: number }).totalFare);
+      const netEarning = fare - Math.round(fare * DRIVER_COMMISSION_PERCENT / 100);
+      db.prepare('UPDATE bookings SET status = ?, status_note = ?, ride_completed_at = CASE WHEN ? = \'completed\' THEN COALESCE(ride_completed_at, ?) ELSE ride_completed_at END, driver_commission_percent = CASE WHEN ? = \'completed\' THEN COALESCE(driver_commission_percent, ?) ELSE driver_commission_percent END, driver_net_earning = CASE WHEN ? = \'completed\' THEN COALESCE(driver_net_earning, ?) ELSE driver_net_earning END WHERE id = ?')
+        .run(status, statusNote, status, new Date().toISOString(), status, DRIVER_COMMISSION_PERCENT, status, netEarning, bookingId);
     }
 
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
@@ -2596,7 +2923,7 @@ async function startServer() {
     }
 
     const curStatus = String(bk.status);
-    if (curStatus === 'completed' || curStatus === 'cancelled' || (bk.payment_method === 'online' && bk.payment_status !== 'paid')) {
+    if (curStatus === 'completed' || curStatus === 'cancelled' || curStatus === 'in_progress' || (bk.payment_method === 'online' && bk.payment_status !== 'paid')) {
       res.status(400).json({ error: 'Completed or cancelled rides cannot be opened to drivers.' });
       return;
     }
@@ -2615,7 +2942,7 @@ async function startServer() {
     `).run(note, bookingId);
 
     const approvedDrivers = db
-      .prepare("SELECT id, city FROM drivers WHERE approval_status = 'approved'")
+      .prepare("SELECT id, city FROM drivers WHERE approval_status = 'approved' AND is_available = 1")
       .all() as Array<{ id: string; city: string }>;
     const nearbyDriversCount = approvedDrivers.filter((d) => cityMatchesNearby(d.city, pickupCity)).length;
 
@@ -2637,7 +2964,12 @@ async function startServer() {
       return;
     }
 
-    const drv = db.prepare("SELECT * FROM drivers WHERE id = ? AND approval_status = 'approved'").get(driverId) as Record<string, unknown> | undefined;
+    if (['in_progress', 'completed', 'cancelled'].includes(String(bk.status))) {
+      res.status(409).json({ error: 'This ride cannot be reassigned.' });
+      return;
+    }
+
+    const drv = db.prepare("SELECT * FROM drivers WHERE id = ? AND approval_status = 'approved' AND is_available = 1").get(driverId) as Record<string, unknown> | undefined;
     if (!drv) {
       res.status(404).json({ error: 'Approved driver not found.' });
       return;
@@ -2648,6 +2980,7 @@ async function startServer() {
       name: String(drv.full_name),
       phone: normalizePhone(String(drv.mobile)),
       rating: Number(drv.rating),
+      driverPhotoUrl: driverPhotoDataUrl(driverId),
       vehicleNumber: String(drv.vehicle_reg_number),
       vehicleModel: `${String(drv.vehicle_category).toUpperCase()} (${String(drv.vehicle_reg_number)})`,
       badgeNumber: String(drv.badge_number || ''),
@@ -2655,14 +2988,14 @@ async function startServer() {
 
     db.prepare(`
       UPDATE bookings SET
-        status = 'driver_assigned',
+        status = 'driver_offered',
         dispatch_mode = 'direct',
         status_note = ?,
         assigned_driver_id = ?,
         assigned_driver_json = ?
       WHERE id = ?
     `).run(
-      `Chauffeur ${assignedDriver.name} directly assigned by Operations Desk. Will contact 30 mins prior to pickup.`,
+      `Ride offered to ${assignedDriver.name}. Awaiting driver acceptance.`,
       assignedDriver.id,
       JSON.stringify(assignedDriver),
       bookingId

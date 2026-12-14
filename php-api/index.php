@@ -16,6 +16,71 @@ if ($path === '') {
     $path = '/';
 }
 
+const DRIVER_DOCUMENT_KINDS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'];
+const REQUIRED_DRIVER_DOCUMENTS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'];
+
+function driver_commission_percent(): float {
+    $configured = getenv('DRIVER_COMMISSION_PERCENT');
+    return max(0, min(100, is_numeric($configured) ? (float)$configured : 15));
+}
+
+function decode_driver_documents($input): array {
+    if (!is_array($input)) json_response(['error' => 'Upload your photo, driving licence, Aadhaar, RC and insurance documents.'], 400);
+    $result = [];
+    foreach (DRIVER_DOCUMENT_KINDS as $kind) {
+        if (empty($input[$kind])) continue;
+        $data = $input[$kind];
+        if (!is_string($data) || !preg_match('#^data:(image/jpeg|image/png|application/pdf);base64,([A-Za-z0-9+/=]+)$#D', $data, $m) || ($kind === 'profilePhoto' && $m[1] === 'application/pdf')) json_response(['error' => "Invalid {$kind} file type."], 400);
+        $bytes = base64_decode($m[2], true);
+        $valid = $m[1] === 'image/jpeg' ? str_starts_with($bytes ?: '', "\xFF\xD8\xFF") : ($m[1] === 'image/png' ? str_starts_with($bytes ?: '', "\x89PNG\r\n\x1A\n") : str_starts_with($bytes ?: '', '%PDF-'));
+        if (!$bytes || strlen($bytes) < 100 || strlen($bytes) > 450000 || !$valid) json_response(['error' => "{$kind} must be a valid file under 450 KB."], 400);
+        $result[$kind] = ['mime' => $m[1], 'bytes' => $bytes];
+    }
+    return $result;
+}
+
+function document_flags(string $driverId): array {
+    $stmt = get_pdo()->prepare('SELECT kind FROM driver_documents WHERE driver_id = ?');
+    $stmt->execute([$driverId]);
+    $present = array_column($stmt->fetchAll(), 'kind');
+    return array_replace(array_fill_keys(DRIVER_DOCUMENT_KINDS, false), array_fill_keys($present, true));
+}
+
+function has_required_documents(string $driverId): bool {
+    $flags = document_flags($driverId);
+    foreach (REQUIRED_DRIVER_DOCUMENTS as $kind) if (!$flags[$kind]) return false;
+    return true;
+}
+
+function driver_photo(string $driverId): ?string {
+    $stmt = get_pdo()->prepare("SELECT mime, content FROM driver_documents WHERE driver_id = ? AND kind = 'profilePhoto'");
+    $stmt->execute([$driverId]);
+    $row = $stmt->fetch();
+    return $row ? 'data:' . $row['mime'] . ';base64,' . base64_encode($row['content']) : null;
+}
+
+function public_open_ride(array $row): array {
+    $ride = map_booking($row);
+    $ride['customerName'] = 'Passenger'; $ride['customerPhone'] = ''; $ride['customerEmail'] = ''; $ride['specialInstructions'] = '';
+    return $ride;
+}
+
+function public_customer_booking(array $row): array {
+    $ride = map_booking($row);
+    if ($ride['status'] === 'driver_offered') { $ride['assignedDriver'] = null; $ride['statusNote'] = 'Awaiting driver acceptance.'; }
+    return $ride;
+}
+
+function send_driver_document(string $id, string $kind): void {
+    if (!in_array($kind, DRIVER_DOCUMENT_KINDS, true)) json_response(['error' => 'Document not found.'], 404);
+    $stmt = get_pdo()->prepare('SELECT mime, content FROM driver_documents WHERE driver_id = ? AND kind = ?');
+    $stmt->execute([$id, $kind]);
+    $row = $stmt->fetch();
+    if (!$row) json_response(['error' => 'Document not found.'], 404);
+    header('Content-Type: ' . $row['mime']); header('Content-Disposition: inline'); header('Cache-Control: private, no-store');
+    echo $row['content']; exit;
+}
+
 // ---------------------------------------------------------------------------
 // Row Mappers
 // ---------------------------------------------------------------------------
@@ -81,7 +146,7 @@ function map_driver(array $r): array {
         'experienceYears' => (int)$r['experience_years'],
         'rating' => (float)$r['rating'],
         'badgeNumber' => (string)($r['badge_number'] ?? ''),
-        'documentsUploaded' => json_decode((string)$r['documents_json'], true) ?: [],
+        'documentsUploaded' => document_flags((string)$r['id']),
         'approvalStatus' => (string)$r['approval_status'],
         'statusNote' => (string)($r['status_note'] ?? ''),
         'isAvailable' => (bool)$r['is_available'],
@@ -105,6 +170,7 @@ function map_fare_rule(array $r): array {
         'minHours' => (int)$r['min_hours'],
         'driverAllowance' => (float)$r['driver_allowance'],
         'nightCharge' => (float)$r['night_charge'],
+        'tollTax' => (float)($r['toll_tax'] ?? 0),
         'extraKmRate' => (float)$r['extra_km_rate'],
         'extraHourRate' => (float)$r['extra_hour_rate'],
         'gstPercent' => (float)$r['gst_percent'],
@@ -113,8 +179,16 @@ function map_fare_rule(array $r): array {
     ];
 }
 
+function coupon_discount(PDO $pdo, string $code, float $fare): ?float {
+    $stmt = $pdo->prepare('SELECT * FROM coupons WHERE code = ? AND is_active = 1');
+    $stmt->execute([strtoupper($code)]); $row = $stmt->fetch();
+    if (!$row || ($row['expires_at'] && $row['expires_at'] < gmdate('Y-m-d'))) return null;
+    $raw = $row['discount_type'] === 'percent' ? round($fare * (float)$row['discount_value'] / 100) : (float)$row['discount_value'];
+    return min($fare, (float)$row['max_discount'] > 0 ? min($raw, (float)$row['max_discount']) : $raw);
+}
+
 function seed_fare_rules_for_vehicle_type(PDO $pdo, string $vtId, float $ratePerKm, float $mult, string $now): void {
-    $allowance = $vtId === 'veh_innova' ? 400 : ($vtId === 'veh_tempo' ? 500 : 350);
+    $allowance = 300;
     $stmt = $pdo->prepare("
         INSERT IGNORE INTO fare_rules (
             id, vehicle_type_id, ride_category, billing_mode, base_fare, per_km_rate, per_hour_rate,
@@ -122,7 +196,7 @@ function seed_fare_rules_for_vehicle_type(PDO $pdo, string $vtId, float $ratePer
             gst_percent, is_active, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
     ");
-    $stmt->execute(["rule_{$vtId}_outstation", $vtId, 'outstation', 'km_and_hours', round(200 * $mult), $ratePerKm, round(110 * $mult), 150, 4, $allowance, 0, $ratePerKm, round(130 * $mult), 5, $now]);
+    $stmt->execute(["rule_{$vtId}_outstation", $vtId, 'outstation', 'km_and_hours', 0, $ratePerKm, 0, 250, 4, $allowance, 0, $ratePerKm, round(130 * $mult), 0, $now]);
     $stmt->execute(["rule_{$vtId}_local", $vtId, 'local', 'hours', round(350 * $mult), 0, round(240 * $mult), 0, 4, 150, 0, $ratePerKm, round(260 * $mult), 5, $now]);
     $stmt->execute(["rule_{$vtId}_airport", $vtId, 'airport', 'hours', round(350 * $mult), 0, round(280 * $mult), 0, 2, 150, 0, $ratePerKm, round(300 * $mult), 5, $now]);
 }
@@ -159,6 +233,12 @@ function map_booking(array $r): array {
         'dispatchMode' => (string)($r['dispatch_mode'] ?? 'direct'),
         'statusNote' => (string)$r['status_note'],
         'assignedDriver' => $r['assigned_driver_json'] ? json_decode((string)$r['assigned_driver_json'], true) : null,
+        'rideStartedAt' => $r['ride_started_at'] ?? null,
+        'rideCompletedAt' => $r['ride_completed_at'] ?? null,
+        'reviewRating' => isset($r['review_rating']) ? (int)$r['review_rating'] : null,
+        'reviewText' => $r['review_text'] ?? null,
+        'couponCode' => $r['coupon_code'] ?? null,
+        'discountAmount' => (float)($r['discount_amount'] ?? 0),
     ];
 }
 
@@ -275,6 +355,14 @@ try {
             ORDER BY fr.ride_category ASC, vt.rate_per_km ASC
         ")->fetchAll();
         json_response(['fareRules' => array_map('map_fare_rule', $rows)]);
+    }
+
+    if ($method === 'POST' && $path === '/coupons/validate') {
+        $body = read_json_body(); $fare = (float)($body['fare'] ?? 0); $code = strtoupper(trim((string)($body['code'] ?? '')));
+        if ($fare <= 0) json_response(['error' => 'Valid fare required.'], 400);
+        $discount = coupon_discount($pdo, $code, $fare);
+        if ($discount === null) json_response(['error' => 'Coupon is invalid or expired.'], 404);
+        json_response(['code' => $code, 'discount' => $discount]);
     }
 
     if ($method === 'POST' && $path === '/distance') {
@@ -502,8 +590,9 @@ try {
         $city = trim((string)($body['city'] ?? ''));
         $address = trim((string)($body['address'] ?? ''));
         $exp = max(0, min(60, (int)($body['experienceYears'] ?? 1)));
-        // Document uploads are not supported yet; registration cannot claim files were uploaded.
-        $docs = ['profilePhoto' => false, 'drivingLicence' => false, 'vehicleRc' => false, 'insurance' => false];
+        $documents = decode_driver_documents($body['documents'] ?? null);
+        foreach (REQUIRED_DRIVER_DOCUMENTS as $kind) if (!isset($documents[$kind])) json_response(['error' => 'Driver photo, driving licence, Aadhaar, RC and insurance files are required.'], 400);
+        $docs = array_replace(array_fill_keys(DRIVER_DOCUMENT_KINDS, false), array_fill_keys(array_keys($documents), true));
 
         if (!$fullName || strlen($mobile) !== 10 || strlen($password) < 6 || !$dlNumber || !$vehicleRegNumber || !$city || !$address) {
             json_response(['error' => 'All required driver registration fields and a 6+ character password must be provided.'], 400);
@@ -532,6 +621,9 @@ try {
             'Submitted online. Awaiting MaariGadi Admin verification.', $now, $now,
         ]);
 
+        $saveDoc = $pdo->prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?)');
+        foreach ($documents as $kind => $doc) $saveDoc->execute([$id, $kind, $doc['mime'], $doc['bytes'], $now]);
+
         $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
         $sel->execute([$id]);
         json_response(['driver' => map_driver($sel->fetch())], 201);
@@ -553,6 +645,7 @@ try {
         if (!password_verify($password, (string)$row['password_hash'])) {
             json_response(['error' => 'Invalid mobile number or password.'], 401);
         }
+        if ($row['approval_status'] === 'blocked') json_response(['error' => 'Driver account is blocked. Contact support.'], 403);
         $drv = map_driver($row);
         $token = sign_driver_token(['sub' => $drv['id'], 'mobile' => $drv['mobile'], 'city' => $drv['city']]);
         json_response(['driver' => $drv, 'driverToken' => $token]);
@@ -599,7 +692,34 @@ try {
         $stmt = $pdo->prepare('SELECT * FROM bookings WHERE customer_phone = ? ORDER BY created_at DESC');
         $stmt->execute([$phone]);
         $rows = $stmt->fetchAll();
-        json_response(['bookings' => array_map('map_booking', $rows)]);
+        json_response(['bookings' => array_map('public_customer_booking', $rows)]);
+    }
+
+    if ($method === 'GET' && preg_match('#^/bookings/([^/]+)/driver-location$#', $path, $m)) {
+        $phone = normalize_phone((string)($_GET['phone'] ?? ''));
+        $stmt = $pdo->prepare("SELECT assigned_driver_id FROM bookings WHERE id = ? AND customer_phone = ? AND status IN ('driver_assigned', 'in_progress')");
+        $stmt->execute([$m[1], $phone]); $booking = $stmt->fetch();
+        if (!$booking || !$booking['assigned_driver_id']) json_response(['error' => 'Active driver location not available.'], 404);
+        $stmt = $pdo->prepare('SELECT latitude, longitude, updated_at FROM driver_locations WHERE driver_id = ?');
+        $stmt->execute([$booking['assigned_driver_id']]); $location = $stmt->fetch();
+        if (!$location || time() - strtotime($location['updated_at']) > 120) json_response(['location' => null]);
+        json_response(['location' => ['latitude' => (float)$location['latitude'], 'longitude' => (float)$location['longitude'], 'updatedAt' => $location['updated_at']]]);
+    }
+
+    if ($method === 'POST' && preg_match('#^/bookings/([^/]+)/review$#', $path, $m)) {
+        $body = read_json_body(); $phone = normalize_phone((string)($body['phone'] ?? ''));
+        $rating = (int)($body['rating'] ?? 0); $review = trim((string)($body['review'] ?? ''));
+        if ($rating < 1 || $rating > 5 || strlen($review) > 1000) json_response(['error' => 'Choose 1–5 stars and keep the review under 1000 characters.'], 400);
+        $stmt = $pdo->prepare("SELECT * FROM bookings WHERE id = ? AND customer_phone = ? AND status = 'completed' AND assigned_driver_id IS NOT NULL");
+        $stmt->execute([$m[1], $phone]); $row = $stmt->fetch();
+        if (!$row) json_response(['error' => 'Completed booking not found.'], 404);
+        $upd = $pdo->prepare('UPDATE bookings SET review_rating = ?, review_text = ?, reviewed_at = ? WHERE id = ? AND review_rating IS NULL');
+        $upd->execute([$rating, $review, gmdate('c'), $m[1]]);
+        if ($upd->rowCount() !== 1) json_response(['error' => 'This ride already has a review.'], 409);
+        $avg = $pdo->prepare('SELECT AVG(review_rating) FROM bookings WHERE assigned_driver_id = ? AND review_rating IS NOT NULL');
+        $avg->execute([$row['assigned_driver_id']]);
+        $pdo->prepare('UPDATE drivers SET rating = ? WHERE id = ?')->execute([round((float)$avg->fetchColumn(), 1), $row['assigned_driver_id']]);
+        $stmt->execute([$m[1], $phone]); json_response(['booking' => map_booking($stmt->fetch())]);
     }
 
     if ($method === 'POST' && $path === '/bookings') {
@@ -656,21 +776,30 @@ try {
         $mult = $vehicle['baseFareMultiplier'] ?: 1.0;
         $rule = $frRow ? map_fare_rule($frRow) : [
             'billingMode' => $category === 'outstation' ? 'km_and_hours' : 'hours',
-            'baseFare' => round(($category === 'outstation' ? 200 : 350) * $mult),
+            'baseFare' => $category === 'outstation' ? 0 : round(350 * $mult),
             'perKmRate' => $category === 'outstation' ? $vehicle['ratePerKm'] : 0,
-            'perHourRate' => $category === 'outstation' ? round(110 * $mult) : ($category === 'airport' ? round(280 * $mult) : round(240 * $mult)),
-            'minKm' => $category === 'outstation' ? 150 : 0,
+            'perHourRate' => $category === 'outstation' ? 0 : ($category === 'airport' ? round(280 * $mult) : round(240 * $mult)),
+            'minKm' => $category === 'outstation' ? 250 : 0,
             'minHours' => $category === 'airport' ? 2 : 4,
-            'driverAllowance' => $category === 'outstation' ? 350 : 150,
+            'driverAllowance' => $category === 'outstation' ? 300 : 150,
             'nightCharge' => 0,
+            'tollTax' => 0,
             'extraKmRate' => $vehicle['ratePerKm'],
             'extraHourRate' => round(($category === 'outstation' ? 130 : ($category === 'airport' ? 300 : 260)) * $mult),
-            'gstPercent' => 5,
+            'gstPercent' => $category === 'outstation' ? 0 : 5,
         ];
 
-        $billableKm = $rule['billingMode'] === 'km_and_hours'
+        $tripDays = 2;
+        if (!empty($body['pickupDate']) && !empty($body['returnDate'])) {
+            $startDay = strtotime((string)$body['pickupDate'] . ' 00:00:00 UTC');
+            $endDay = strtotime((string)$body['returnDate'] . ' 00:00:00 UTC');
+            if ($startDay !== false && $endDay !== false && $endDay >= $startDay) $tripDays = max(2, (int)round(($endDay - $startDay) / 86400) + 1);
+        }
+        $billableKm = $category === 'outstation'
+            ? ($tripType === 'round-trip' ? max($distanceKm, max(250, (int)$rule['minKm']) * $tripDays) : $distanceKm)
+            : ($rule['billingMode'] === 'km_and_hours'
             ? max(max(1, $distanceKm), (int)$rule['minKm'])
-            : max(0, $distanceKm);
+            : max(0, $distanceKm));
 
         $pkgMinHours = max(1, (int)$rule['minHours']);
         if ($category === 'local') {
@@ -682,10 +811,10 @@ try {
         }
         $billableHours = max(max(1, $estimatedHours), $pkgMinHours);
 
-        $baseFare = (int)round((float)$rule['baseFare']);
+        $baseFare = $category === 'outstation' ? 0 : (int)round((float)$rule['baseFare']);
         $distanceCharge = 0;
         $extraKmCharged = 0;
-        if ($rule['billingMode'] === 'km_and_hours' || (float)$rule['perKmRate'] > 0) {
+        if ($category === 'outstation' || $rule['billingMode'] === 'km_and_hours' || (float)$rule['perKmRate'] > 0) {
             $distanceCharge = (int)round($billableKm * (float)$rule['perKmRate']);
         } else {
             $includedKm = $category === 'local'
@@ -696,7 +825,7 @@ try {
                 $distanceCharge = (int)round($extraKmCharged * (float)($rule['extraKmRate'] ?: $vehicle['ratePerKm']));
             }
         }
-        $hourlyCharge = (int)round($billableHours * (float)$rule['perHourRate']);
+        $hourlyCharge = $category === 'outstation' ? 0 : (int)round($billableHours * (float)$rule['perHourRate']);
 
         $allowanceMult = 1;
         if ($tripType === 'round-trip') {
@@ -710,12 +839,21 @@ try {
             }
         }
         $driverAllowance = (int)round((float)$rule['driverAllowance'] * $allowanceMult);
-        $nightCharge = (int)round((float)$rule['nightCharge']);
+        $pickupHour = false;
+        if (preg_match('/^\s*(\d{1,2}):\d{2}\s*(AM|PM)?/i', (string)($body['pickupTime'] ?? ''), $timeMatch)) {
+            $pickupHour = ((int)$timeMatch[1] % (isset($timeMatch[2]) ? 12 : 24)) + (strtoupper($timeMatch[2] ?? '') === 'PM' ? 12 : 0);
+        }
+        $nightCharge = $pickupHour !== false && ($pickupHour >= 23 || $pickupHour < 5) ? (int)round((float)$rule['nightCharge']) : 0;
+        $tollTax = $category === 'outstation' ? (int)round((float)($rule['tollTax'] ?? 0)) : 0;
 
-        $subtotal = $baseFare + $distanceCharge + $hourlyCharge + $driverAllowance + $nightCharge;
-        $gstPercent = (float)$rule['gstPercent'];
+        $subtotal = $baseFare + $distanceCharge + $hourlyCharge + $driverAllowance + $nightCharge + $tollTax;
+        $gstPercent = $category === 'outstation' ? 0 : (float)$rule['gstPercent'];
         $gst = (int)round($subtotal * ($gstPercent / 100));
-        $totalFare = $subtotal + $gst;
+        $grossFare = $subtotal + $gst;
+        $couponCode = strtoupper(trim((string)($body['couponCode'] ?? '')));
+        $discountAmount = $couponCode !== '' ? coupon_discount($pdo, $couponCode, $grossFare) : 0;
+        if ($discountAmount === null) json_response(['error' => 'Coupon is invalid or expired.'], 400);
+        $totalFare = $grossFare - $discountAmount;
 
         $customerName = trim((string)($body['customerName'] ?? ''));
         $digits = clean_10_digits((string)($body['customerPhone'] ?? ''));
@@ -748,7 +886,10 @@ try {
             'hourlyCharge' => $hourlyCharge,
             'driverAllowance' => $driverAllowance,
             'nightCharge' => $nightCharge,
+            'tollTax' => $tollTax,
             'gstAmount' => $gst,
+            'discountAmount' => $discountAmount,
+            'couponCode' => $couponCode ?: null,
             'totalFare' => $totalFare,
             'extraKmRate' => $rule['extraKmRate'] ?: $rule['perKmRate'] ?: $vehicle['ratePerKm'],
             'extraHourRate' => $rule['extraHourRate'] ?: $rule['perHourRate'],
@@ -767,8 +908,8 @@ try {
                 destination_city, destination_address, pickup_date, pickup_time, return_date, return_time,
                 passengers, luggage, flight_number, vehicle_type_id, vehicle_json, estimated_distance_km, estimated_hours,
                 fare_breakdown_json, customer_id, customer_name, customer_phone, customer_email,
-                special_instructions, status, status_note, payment_method, payment_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                special_instructions, status, status_note, payment_method, payment_status, coupon_code, discount_amount
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ");
         $ins->execute([
             $bookingId, $now, $category, $tripType, $pickupCity,
@@ -786,6 +927,7 @@ try {
             $paymentMethod === 'online' ? 'Awaiting online payment.' : 'Booking request registered! Our operations desk will manually verify route details and assign a verified driver shortly.',
             $paymentMethod,
             $paymentMethod === 'online' ? 'pending' : 'unpaid',
+            $couponCode ?: null, $discountAmount,
         ]);
 
         $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
@@ -895,7 +1037,7 @@ try {
         if (!$existing) json_response(['error' => 'Booking not found.'], 404);
         if ($existing['customer_phone'] !== $phone) json_response(['error' => 'Booking contact does not match.'], 403);
         if ($existing['payment_method'] === 'online') json_response(['error' => 'Please contact support to cancel an online payment booking and arrange a refund.'], 409);
-        $upd = $pdo->prepare("UPDATE bookings SET status = 'cancelled', status_note = ? WHERE id = ? AND customer_phone = ? AND status IN ('pending_payment', 'pending_driver_assignment', 'driver_assigned')");
+        $upd = $pdo->prepare("UPDATE bookings SET status = 'cancelled', status_note = ?, assigned_driver_id = CASE WHEN status = 'driver_offered' THEN NULL ELSE assigned_driver_id END, assigned_driver_json = CASE WHEN status = 'driver_offered' THEN NULL ELSE assigned_driver_json END WHERE id = ? AND customer_phone = ? AND status IN ('pending_payment', 'pending_driver_assignment', 'driver_offered', 'driver_assigned')");
         $upd->execute(["Cancelled by customer: {$reason}", $bookingId, $phone]);
         if ($upd->rowCount() !== 1) json_response(['error' => 'This booking can no longer be cancelled.'], 409);
         $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
@@ -991,10 +1133,11 @@ try {
         }
 
         // Drivers CRUD + Approve/Decline
+        if ($method === 'GET' && preg_match('#^/admin/drivers/([^/]+)/documents/([^/]+)$#', $path, $m)) send_driver_document($m[1], $m[2]);
         if ($method === 'GET' && $path === '/admin/drivers') {
             $status = (string)($_GET['status'] ?? '');
             $q = strtolower(trim((string)($_GET['q'] ?? '')));
-            if (in_array($status, ['pending', 'approved', 'declined'], true)) {
+            if (in_array($status, ['pending', 'approved', 'declined', 'blocked'], true)) {
                 $stmt = $pdo->prepare('SELECT * FROM drivers WHERE approval_status = ? ORDER BY applied_at DESC');
                 $stmt->execute([$status]);
                 $rows = $stmt->fetchAll();
@@ -1031,8 +1174,8 @@ try {
             }
             $id = 'DRV-' . bin2hex(random_bytes(8));
             $city = trim((string)($body['city'] ?? ''));
-            $approvalStatus = in_array($body['approvalStatus'] ?? '', ['pending', 'approved', 'declined'], true)
-                ? (string)$body['approvalStatus'] : 'approved';
+            $approvalStatus = in_array($body['approvalStatus'] ?? '', ['pending', 'declined'], true)
+                ? (string)$body['approvalStatus'] : 'pending';
             $now = gmdate('c');
             $pdo->prepare("
                 INSERT INTO drivers (
@@ -1067,9 +1210,15 @@ try {
             }
             $body = read_json_body();
             $status = (string)($body['approvalStatus'] ?? '');
-            if (!in_array($status, ['pending', 'approved', 'declined'], true)) {
-                json_response(['error' => 'approvalStatus must be pending, approved, or declined.'], 400);
+            if (!in_array($status, ['pending', 'approved', 'declined', 'blocked'], true)) {
+                json_response(['error' => 'Invalid driver status.'], 400);
             }
+            if ($status === 'blocked') {
+                $active = $pdo->prepare("SELECT 1 FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1");
+                $active->execute([$id]);
+                if ($active->fetchColumn()) json_response(['error' => 'Reassign or finish the active ride before blocking this driver.'], 409);
+            }
+            if ($status === 'approved' && !has_required_documents($id)) json_response(['error' => 'Driver must upload photo, licence, Aadhaar, RC and insurance before approval.'], 409);
             $note = trim((string)($body['statusNote'] ?? "Status updated to {$status} by Admin."));
             $badge = (string)($existing['badge_number'] ?? '');
             if ($status === 'approved' && ($badge === '' || $badge === 'PENDING-AUDIT')) {
@@ -1096,6 +1245,10 @@ try {
                 $ex = $stmt->fetch();
                 if (!$ex) json_response(['error' => 'Driver not found.'], 404);
                 $body = read_json_body();
+                $newStatus = in_array($body['approvalStatus'] ?? '', ['pending', 'approved', 'declined', 'blocked'], true) ? $body['approvalStatus'] : $ex['approval_status'];
+                if ($newStatus === 'approved' && !has_required_documents($id)) json_response(['error' => 'Driver must upload photo, licence, Aadhaar, RC and insurance before approval.'], 409);
+                if ($newStatus === 'blocked') { $active = $pdo->prepare("SELECT 1 FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1"); $active->execute([$id]); if ($active->fetchColumn()) json_response(['error' => 'Reassign or finish the active ride before blocking this driver.'], 409); }
+                $newAvailable = $newStatus === 'approved' ? (isset($body['isAvailable']) ? ($body['isAvailable'] ? 1 : 0) : ($ex['approval_status'] === 'approved' ? (int)$ex['is_available'] : 1)) : 0;
                 $hash = !empty($body['password']) && strlen((string)$body['password']) >= 6
                     ? password_hash((string)$body['password'], PASSWORD_DEFAULT) : (string)$ex['password_hash'];
                 $pdo->prepare("
@@ -1116,9 +1269,9 @@ try {
                     (int)($body['experienceYears'] ?? $ex['experience_years']),
                     (float)($body['rating'] ?? $ex['rating']),
                     trim((string)($body['badgeNumber'] ?? $ex['badge_number'])),
-                    in_array($body['approvalStatus'] ?? '', ['pending', 'approved', 'declined'], true) ? $body['approvalStatus'] : $ex['approval_status'],
+                    $newStatus,
                     (string)($body['statusNote'] ?? $ex['status_note']),
-                    isset($body['isAvailable']) ? ($body['isAvailable'] ? 1 : 0) : (int)$ex['is_available'],
+                    $newAvailable,
                     gmdate('c'), $id,
                 ]);
                 $stmt->execute([$id]);
@@ -1244,6 +1397,25 @@ try {
             }
         }
 
+        if ($method === 'GET' && $path === '/admin/coupons') {
+            $rows = $pdo->query('SELECT * FROM coupons ORDER BY created_at DESC')->fetchAll();
+            json_response(['coupons' => array_map(static fn($r) => ['code' => (string)$r['code'], 'discountType' => (string)$r['discount_type'], 'discountValue' => (float)$r['discount_value'], 'maxDiscount' => (float)$r['max_discount'], 'expiresAt' => $r['expires_at'] ?? '', 'isActive' => (bool)$r['is_active']], $rows)]);
+        }
+        if ($method === 'POST' && $path === '/admin/coupons') {
+            $body = read_json_body(); $code = strtoupper(trim((string)($body['code'] ?? ''))); $type = (string)($body['discountType'] ?? ''); $value = (float)($body['discountValue'] ?? 0); $cap = (float)($body['maxDiscount'] ?? 0); $expiry = trim((string)($body['expiresAt'] ?? ''));
+            if (!preg_match('/^[A-Z0-9_-]{3,24}$/', $code) || !in_array($type, ['fixed', 'percent'], true) || $value <= 0 || ($type === 'percent' && $value > 100) || $cap < 0 || ($expiry && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $expiry))) json_response(['error' => 'Check coupon code, discount and expiry.'], 400);
+            try { $pdo->prepare('INSERT INTO coupons (code, discount_type, discount_value, max_discount, expires_at, is_active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)')->execute([$code, $type, $value, $cap, $expiry ?: null, gmdate('c')]); }
+            catch (PDOException $e) { json_response(['error' => 'Coupon code already exists.'], 409); }
+            json_response(['ok' => true], 201);
+        }
+        if ($method === 'PATCH' && preg_match('#^/admin/coupons/([^/]+)$#', $path, $m)) {
+            $body = read_json_body();
+            if (!isset($body['isActive']) || !is_bool($body['isActive'])) json_response(['error' => 'isActive must be boolean.'], 400);
+            $stmt = $pdo->prepare('UPDATE coupons SET is_active = ? WHERE code = ?'); $stmt->execute([$body['isActive'] ? 1 : 0, strtoupper($m[1])]);
+            if (!$stmt->rowCount()) json_response(['error' => 'Coupon not found or already in this state.'], 404);
+            json_response(['ok' => true]);
+        }
+
         // Fare Calculation Configuration CRUD
         if ($method === 'GET' && $path === '/admin/fare-rules') {
             $rows = $pdo->query('SELECT fr.*, vt.name AS vehicle_type_name, vt.slug AS vehicle_slug FROM fare_rules fr LEFT JOIN vehicle_types vt ON fr.vehicle_type_id = vt.id ORDER BY fr.ride_category ASC, vt.rate_per_km ASC')->fetchAll();
@@ -1271,6 +1443,7 @@ try {
             $minHrs = max(1, min(720, (int)($body['minHours'] ?? 1)));
             $drvAllow = max(0, (float)($body['driverAllowance'] ?? 0));
             $night = max(0, (float)($body['nightCharge'] ?? 0));
+            $toll = max(0, (float)($body['tollTax'] ?? 0));
             $extraKm = max(0, (float)($body['extraKmRate'] ?? $perKm));
             $extraHr = max(0, (float)($body['extraHourRate'] ?? $perHr));
             $gst = max(0, min(50, (float)($body['gstPercent'] ?? 5)));
@@ -1283,11 +1456,11 @@ try {
             $ruleId = $ex ? (string)$ex['id'] : "rule_{$vtId}_{$rideCat}";
 
             if ($ex) {
-                $pdo->prepare('UPDATE fare_rules SET billing_mode = ?, base_fare = ?, per_km_rate = ?, per_hour_rate = ?, min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?, extra_km_rate = ?, extra_hour_rate = ?, gst_percent = ?, is_active = ?, updated_at = ? WHERE id = ?')
-                    ->execute([$billingMode, $baseFare, $perKm, $perHr, $minKm, $minHrs, $drvAllow, $night, $extraKm, $extraHr, $gst, $isActive, $now, $ruleId]);
+                $pdo->prepare('UPDATE fare_rules SET billing_mode = ?, base_fare = ?, per_km_rate = ?, per_hour_rate = ?, min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?, toll_tax = ?, extra_km_rate = ?, extra_hour_rate = ?, gst_percent = ?, is_active = ?, updated_at = ? WHERE id = ?')
+                    ->execute([$billingMode, $baseFare, $perKm, $perHr, $minKm, $minHrs, $drvAllow, $night, $toll, $extraKm, $extraHr, $gst, $isActive, $now, $ruleId]);
             } else {
-                $pdo->prepare('INSERT INTO fare_rules (id, vehicle_type_id, ride_category, billing_mode, base_fare, per_km_rate, per_hour_rate, min_km, min_hours, driver_allowance, night_charge, extra_km_rate, extra_hour_rate, gst_percent, is_active, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-                    ->execute([$ruleId, $vtId, $rideCat, $billingMode, $baseFare, $perKm, $perHr, $minKm, $minHrs, $drvAllow, $night, $extraKm, $extraHr, $gst, $isActive, $now]);
+                $pdo->prepare('INSERT INTO fare_rules (id, vehicle_type_id, ride_category, billing_mode, base_fare, per_km_rate, per_hour_rate, min_km, min_hours, driver_allowance, night_charge, toll_tax, extra_km_rate, extra_hour_rate, gst_percent, is_active, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+                    ->execute([$ruleId, $vtId, $rideCat, $billingMode, $baseFare, $perKm, $perHr, $minKm, $minHrs, $drvAllow, $night, $toll, $extraKm, $extraHr, $gst, $isActive, $now]);
             }
             $sel = $pdo->prepare('SELECT fr.*, vt.name AS vehicle_type_name, vt.slug AS vehicle_slug FROM fare_rules fr LEFT JOIN vehicle_types vt ON fr.vehicle_type_id = vt.id WHERE fr.id = ?');
             $sel->execute([$ruleId]);
@@ -1302,7 +1475,7 @@ try {
                 if (!$ex) json_response(['error' => 'Fare rule not found.'], 404);
                 $body = read_json_body();
                 $billingMode = in_array($body['billingMode'] ?? '', ['km_and_hours', 'hours'], true) ? $body['billingMode'] : $ex['billing_mode'];
-                $pdo->prepare('UPDATE fare_rules SET billing_mode = ?, base_fare = ?, per_km_rate = ?, per_hour_rate = ?, min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?, extra_km_rate = ?, extra_hour_rate = ?, gst_percent = ?, is_active = ?, updated_at = ? WHERE id = ?')
+                $pdo->prepare('UPDATE fare_rules SET billing_mode = ?, base_fare = ?, per_km_rate = ?, per_hour_rate = ?, min_km = ?, min_hours = ?, driver_allowance = ?, night_charge = ?, toll_tax = ?, extra_km_rate = ?, extra_hour_rate = ?, gst_percent = ?, is_active = ?, updated_at = ? WHERE id = ?')
                     ->execute([
                         $billingMode,
                         max(0, (float)($body['baseFare'] ?? $ex['base_fare'])),
@@ -1312,6 +1485,7 @@ try {
                         max(1, min(720, (int)($body['minHours'] ?? $ex['min_hours']))),
                         max(0, (float)($body['driverAllowance'] ?? $ex['driver_allowance'])),
                         max(0, (float)($body['nightCharge'] ?? $ex['night_charge'])),
+                        max(0, (float)($body['tollTax'] ?? $ex['toll_tax'])),
                         max(0, (float)($body['extraKmRate'] ?? $ex['extra_km_rate'])),
                         max(0, (float)($body['extraHourRate'] ?? $ex['extra_hour_rate'])),
                         max(0, min(50, (float)($body['gstPercent'] ?? $ex['gst_percent']))),
@@ -1433,10 +1607,35 @@ try {
             json_response(['bookings' => array_map('map_booking', $bStmt->fetchAll())]);
         }
 
+        if ($method === 'GET' && $path === '/admin/payments') {
+            $all = $pdo->query('SELECT b.*, d.full_name AS driver_name FROM bookings b LEFT JOIN drivers d ON d.id = b.assigned_driver_id ORDER BY b.created_at DESC')->fetchAll();
+            $payments = []; $summary = ['onlineReceived' => 0, 'cashCommissionReceived' => 0, 'cashCommissionDue' => 0, 'driverPayable' => 0, 'driverPaid' => 0];
+            foreach ($all as $r) {
+                $fare = (float)(json_decode((string)$r['fare_breakdown_json'], true)['totalFare'] ?? 0);
+                $completed = $r['status'] === 'completed';
+                $commission = $completed ? $fare - (float)($r['driver_net_earning'] ?? ($fare - round($fare * (float)($r['driver_commission_percent'] ?? 15) / 100))) : 0;
+                $net = $completed ? $fare - $commission : 0;
+                $payments[] = ['bookingId' => (string)$r['id'], 'createdAt' => (string)$r['created_at'], 'customerName' => (string)$r['customer_name'], 'driverName' => (string)($r['driver_name'] ?? ''), 'status' => (string)$r['status'], 'paymentMethod' => (string)$r['payment_method'], 'paymentStatus' => (string)$r['payment_status'], 'fare' => $fare, 'commission' => $commission, 'driverNet' => $net, 'cashCollectedAt' => $r['cash_collected_at'], 'driverPaidAt' => $r['driver_paid_at']];
+                if ($r['payment_method'] === 'online' && $r['payment_status'] === 'paid') $summary['onlineReceived'] += $fare;
+                if ($completed && $r['payment_method'] === 'cash') $summary[$r['cash_collected_at'] ? 'cashCommissionReceived' : 'cashCommissionDue'] += $commission;
+                if ($completed && $r['payment_method'] === 'online' && $r['payment_status'] === 'paid') $summary[$r['driver_paid_at'] ? 'driverPaid' : 'driverPayable'] += $net;
+            }
+            json_response(['payments' => $payments, 'summary' => $summary]);
+        }
+        if ($method === 'PATCH' && preg_match('#^/admin/payments/([^/]+)/settlement$#', $path, $m)) {
+            $stmt = $pdo->prepare('SELECT status, payment_method, payment_status, driver_paid_at, cash_collected_at FROM bookings WHERE id = ?'); $stmt->execute([$m[1]]); $r = $stmt->fetch();
+            if (!$r || $r['status'] !== 'completed') json_response(['error' => 'Only completed rides can be settled.'], 409);
+            $kind = (string)(read_json_body()['kind'] ?? '');
+            if ($kind === 'driver_paid' && $r['payment_method'] === 'online' && $r['payment_status'] === 'paid' && !$r['driver_paid_at']) $column = 'driver_paid_at';
+            elseif ($kind === 'cash_commission_collected' && $r['payment_method'] === 'cash' && !$r['cash_collected_at']) $column = 'cash_collected_at';
+            else json_response(['error' => 'This settlement is not applicable or was already recorded.'], 409);
+            $pdo->prepare("UPDATE bookings SET {$column} = ? WHERE id = ? AND {$column} IS NULL")->execute([gmdate('c'), $m[1]]);
+            json_response(['ok' => true]);
+        }
         if ($method === 'GET' && $path === '/admin/bookings') {
             $status = trim((string)($_GET['status'] ?? ''));
             $q = strtolower(trim((string)($_GET['q'] ?? '')));
-            if (in_array($status, ['pending_driver_assignment', 'driver_assigned', 'completed', 'cancelled'], true)) {
+            if (in_array($status, ['pending_driver_assignment', 'driver_offered', 'driver_assigned', 'in_progress', 'completed', 'cancelled'], true)) {
                 $stmt = $pdo->prepare('SELECT * FROM bookings WHERE status = ? ORDER BY created_at DESC');
                 $stmt->execute([$status]);
                 $rows = $stmt->fetchAll();
@@ -1468,9 +1667,11 @@ try {
             $status = trim((string)($body['status'] ?? ''));
             if ($status === 'cancelled' && $bk['payment_method'] === 'online') json_response(['error' => 'Resolve the online payment and refund before cancelling this booking.'], 409);
             if ($bk['payment_method'] === 'online' && $bk['payment_status'] !== 'paid' && $status !== 'cancelled') json_response(['error' => 'Online payment must be captured before dispatch.'], 409);
-            if (!in_array($status, ['pending_driver_assignment', 'driver_assigned', 'completed', 'cancelled'], true)) {
+            if (!in_array($status, ['pending_driver_assignment', 'driver_offered', 'driver_assigned', 'in_progress', 'completed', 'cancelled'], true)) {
                 json_response(['error' => 'Invalid ride status.'], 400);
             }
+            if (in_array($status, ['driver_offered', 'driver_assigned', 'in_progress'], true)) json_response(['error' => 'Use driver assignment, acceptance or start actions for this status.'], 409);
+            if ($status === 'completed' && (!$bk['assigned_driver_id'] || !in_array($bk['status'], ['driver_assigned', 'in_progress'], true))) json_response(['error' => 'An accepted ride is required before completion.'], 409);
             $defaultNote = match ($status) {
                 'pending_driver_assignment' => 'Ride marked Pending by Operations Desk. Awaiting driver dispatch.',
                 'completed' => 'Trip marked Completed by Admin Operations Desk.',
@@ -1482,8 +1683,11 @@ try {
                 $pdo->prepare("UPDATE bookings SET status = ?, dispatch_mode = 'direct', status_note = ?, assigned_driver_id = NULL, assigned_driver_json = NULL WHERE id = ?")
                     ->execute([$status, $statusNote, $bookingId]);
             } else {
-                $pdo->prepare('UPDATE bookings SET status = ?, status_note = ? WHERE id = ?')
-                    ->execute([$status, $statusNote, $bookingId]);
+                $percent = driver_commission_percent();
+                $fare = (float)((json_decode((string)$bk['fare_breakdown_json'], true) ?: [])['totalFare'] ?? 0);
+                $net = $fare - round($fare * $percent / 100);
+                $pdo->prepare("UPDATE bookings SET status = ?, status_note = ?, ride_completed_at = CASE WHEN ? = 'completed' THEN COALESCE(ride_completed_at, ?) ELSE ride_completed_at END, driver_commission_percent = CASE WHEN ? = 'completed' THEN COALESCE(driver_commission_percent, ?) ELSE driver_commission_percent END, driver_net_earning = CASE WHEN ? = 'completed' THEN COALESCE(driver_net_earning, ?) ELSE driver_net_earning END WHERE id = ?")
+                    ->execute([$status, $statusNote, $status, gmdate('c'), $status, $percent, $status, $net, $bookingId]);
             }
             $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $sel->execute([$bookingId]);
@@ -1496,14 +1700,14 @@ try {
             $chk->execute([$bookingId]);
             $bk = $chk->fetch();
             if (!$bk) json_response(['error' => 'Booking not found.'], 404);
-            if (in_array((string)$bk['status'], ['completed', 'cancelled'], true) || ($bk['payment_method'] === 'online' && $bk['payment_status'] !== 'paid')) {
+            if (in_array((string)$bk['status'], ['in_progress', 'completed', 'cancelled'], true) || ($bk['payment_method'] === 'online' && $bk['payment_status'] !== 'paid')) {
                 json_response(['error' => 'Completed or cancelled rides cannot be reopened.'], 400);
             }
             $note = "Open Ride broadcast active for verified drivers near {$bk['pickup_city']}. First driver to accept claims this trip.";
             $pdo->prepare("UPDATE bookings SET status = 'pending_driver_assignment', dispatch_mode = 'open', status_note = ?, assigned_driver_id = NULL, assigned_driver_json = NULL WHERE id = ?")
                 ->execute([$note, $bookingId]);
 
-            $drvRows = $pdo->query("SELECT id, city FROM drivers WHERE approval_status = 'approved'")->fetchAll();
+            $drvRows = $pdo->query("SELECT id, city FROM drivers WHERE approval_status = 'approved' AND is_available = 1")->fetchAll();
             $nearbyCount = 0;
             foreach ($drvRows as $dr) {
                 if (city_matches_nearby((string)$dr['city'], (string)$bk['pickup_city'])) {
@@ -1522,8 +1726,11 @@ try {
             $paymentCheck->execute([$bookingId]);
             $paymentRow = $paymentCheck->fetch();
             if ($paymentRow && $paymentRow['payment_method'] === 'online' && $paymentRow['payment_status'] !== 'paid') json_response(['error' => 'Online payment must be captured before driver assignment.'], 409);
+            $statusCheck = $pdo->prepare('SELECT status FROM bookings WHERE id = ?');
+            $statusCheck->execute([$bookingId]);
+            if (in_array((string)($statusCheck->fetch()['status'] ?? ''), ['in_progress', 'completed', 'cancelled'], true)) json_response(['error' => 'This ride cannot be reassigned.'], 409);
             $driverId = (string)(read_json_body()['driverId'] ?? '');
-            $dStmt = $pdo->prepare("SELECT * FROM drivers WHERE id = ? AND approval_status = 'approved'");
+            $dStmt = $pdo->prepare("SELECT * FROM drivers WHERE id = ? AND approval_status = 'approved' AND is_available = 1");
             $dStmt->execute([$driverId]);
             $drv = $dStmt->fetch();
             if (!$drv) json_response(['error' => 'Approved driver not found.'], 404);
@@ -1532,12 +1739,13 @@ try {
                 'name' => (string)$drv['full_name'],
                 'phone' => normalize_phone((string)$drv['mobile']),
                 'rating' => (float)$drv['rating'],
+                'driverPhotoUrl' => driver_photo((string)$drv['id']),
                 'vehicleNumber' => (string)$drv['vehicle_reg_number'],
                 'vehicleModel' => strtoupper((string)$drv['vehicle_category']) . ' (' . $drv['vehicle_reg_number'] . ')',
                 'badgeNumber' => (string)($drv['badge_number'] ?: ''),
             ];
-            $upd = $pdo->prepare("UPDATE bookings SET status = 'driver_assigned', dispatch_mode = 'direct', status_note = ?, assigned_driver_id = ?, assigned_driver_json = ? WHERE id = ?");
-            $upd->execute(["Chauffeur {$assigned['name']} assigned directly by Operations Desk.", $assigned['id'], json_encode($assigned), $bookingId]);
+            $upd = $pdo->prepare("UPDATE bookings SET status = 'driver_offered', dispatch_mode = 'direct', status_note = ?, assigned_driver_id = ?, assigned_driver_json = ? WHERE id = ?");
+            $upd->execute(["Ride offered to {$assigned['name']}. Awaiting driver acceptance.", $assigned['id'], json_encode($assigned), $bookingId]);
             if ($upd->rowCount() === 0) json_response(['error' => 'Booking not found.'], 404);
             $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $sel->execute([$bookingId]);
@@ -1554,55 +1762,125 @@ try {
         $dStmt->execute([$authDriver['sub']]);
         $driverRow = $dStmt->fetch();
         if (!$driverRow) json_response(['error' => 'Driver account not found.'], 404);
+        if ($driverRow['approval_status'] === 'blocked') json_response(['error' => 'Driver account is blocked.'], 403);
 
         if ($method === 'GET' && $path === '/driver/me') {
             json_response(['driver' => map_driver($driverRow)]);
         }
 
+        if ($method === 'PUT' && $path === '/driver/availability') {
+            $body = read_json_body();
+            if (!is_bool($body['isAvailable'] ?? null)) json_response(['error' => 'Choose online or offline.'], 400);
+            if ($driverRow['approval_status'] !== 'approved') json_response(['error' => 'Only approved drivers can change availability.'], 403);
+            $pdo->prepare('UPDATE drivers SET is_available = ?, updated_at = ? WHERE id = ?')->execute([$body['isAvailable'] ? 1 : 0, gmdate('c'), $driverRow['id']]);
+            $dStmt->execute([$driverRow['id']]); json_response(['driver' => map_driver($dStmt->fetch())]);
+        }
+
+        if ($method === 'POST' && $path === '/driver/documents') {
+            $documents = decode_driver_documents(read_json_body()['documents'] ?? null);
+            if (!$documents) json_response(['error' => 'Choose at least one document.'], 400);
+            $activeRide = $pdo->prepare("SELECT id FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_offered', 'driver_assigned', 'in_progress') LIMIT 1");
+            $activeRide->execute([$driverRow['id']]);
+            if ($activeRide->fetch()) json_response(['error' => 'Finish your active ride before replacing documents.'], 409);
+            $save = $pdo->prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE mime = VALUES(mime), content = VALUES(content), uploaded_at = VALUES(uploaded_at)');
+            foreach ($documents as $kind => $doc) $save->execute([$driverRow['id'], $kind, $doc['mime'], $doc['bytes'], gmdate('c')]);
+            if ($driverRow['approval_status'] === 'approved') $pdo->prepare("UPDATE drivers SET approval_status = 'pending', is_available = 0, status_note = 'Documents changed. Awaiting admin review.' WHERE id = ?")->execute([$driverRow['id']]);
+            $dStmt->execute([$driverRow['id']]); json_response(['driver' => map_driver($dStmt->fetch())]);
+        }
+
+        if ($method === 'GET' && preg_match('#^/driver/documents/([^/]+)$#', $path, $m)) send_driver_document((string)$driverRow['id'], $m[1]);
+
+        if ($method === 'PUT' && $path === '/driver/location') {
+            $body = read_json_body(); $lat = $body['latitude'] ?? null; $lng = $body['longitude'] ?? null;
+            if (!is_numeric($lat) || !is_numeric($lng) || abs((float)$lat) > 90 || abs((float)$lng) > 180) json_response(['error' => 'Invalid location.'], 400);
+            if ($driverRow['approval_status'] !== 'approved') json_response(['error' => 'Driver account is not approved.'], 403);
+            $active = $pdo->prepare("SELECT id FROM bookings WHERE assigned_driver_id = ? AND status IN ('driver_assigned', 'in_progress') LIMIT 1");
+            $active->execute([$driverRow['id']]);
+            if (!$active->fetch()) json_response(['error' => 'Location sharing requires an active assigned ride.'], 409);
+            $pdo->prepare('INSERT INTO driver_locations (driver_id, latitude, longitude, updated_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE latitude = VALUES(latitude), longitude = VALUES(longitude), updated_at = VALUES(updated_at)')->execute([$driverRow['id'], (float)$lat, (float)$lng, gmdate('c')]);
+            json_response(['ok' => true]);
+        }
+
+        if ($method === 'GET' && $path === '/driver/earnings') {
+            $stmt = $pdo->prepare("SELECT * FROM bookings WHERE assigned_driver_id = ? AND status = 'completed' ORDER BY COALESCE(ride_completed_at, created_at) DESC");
+            $stmt->execute([$driverRow['id']]);
+            $percent = driver_commission_percent();
+            $rides = []; $netTotal = 0; $onlinePayable = 0; $cashCommissionDue = 0;
+            foreach ($stmt->fetchAll() as $row) {
+                $fare = (float)((json_decode((string)$row['fare_breakdown_json'], true) ?: [])['totalFare'] ?? 0);
+                $ridePercent = isset($row['driver_commission_percent']) ? (float)$row['driver_commission_percent'] : $percent;
+                $commission = round($fare * $ridePercent / 100); $net = isset($row['driver_net_earning']) ? (float)$row['driver_net_earning'] : $fare - $commission;
+                $settledAt = $row['payment_method'] === 'cash' ? ($row['cash_collected_at'] ?? '') : ($row['driver_paid_at'] ?? '');
+                $rides[] = ['bookingId' => (string)$row['id'], 'completedAt' => (string)($row['ride_completed_at'] ?: $row['created_at']), 'fare' => $fare, 'commission' => $commission, 'netEarning' => $net, 'paymentMethod' => (string)$row['payment_method'], 'settledAt' => $settledAt];
+                $netTotal += $net;
+                if (!$settledAt) { if ($row['payment_method'] === 'online') $onlinePayable += $net; else $cashCommissionDue += $commission; }
+            }
+            json_response(compact('rides', 'netTotal', 'onlinePayable', 'cashCommissionDue') + ['commissionPercent' => $percent]);
+        }
+
+        if ($method === 'GET' && $path === '/driver/reviews') {
+            $stmt = $pdo->prepare('SELECT id, review_rating, review_text, reviewed_at FROM bookings WHERE assigned_driver_id = ? AND review_rating IS NOT NULL ORDER BY reviewed_at DESC');
+            $stmt->execute([$driverRow['id']]);
+            json_response(['reviews' => array_map(fn($row) => ['bookingId' => (string)$row['id'], 'rating' => (int)$row['review_rating'], 'review' => (string)($row['review_text'] ?? ''), 'reviewedAt' => (string)$row['reviewed_at']], $stmt->fetchAll())]);
+        }
+
         if ($method === 'GET' && $path === '/driver/open-rides') {
-            if ($driverRow['approval_status'] !== 'approved') {
+            if ($driverRow['approval_status'] !== 'approved' || !(bool)$driverRow['is_available']) {
                 json_response(['rides' => [], 'driverCity' => (string)$driverRow['city'], 'approvalStatus' => (string)$driverRow['approval_status']]);
             }
-            $rows = $pdo->query("
+            $stmt = $pdo->prepare("
                 SELECT * FROM bookings
                 WHERE status = 'pending_driver_assignment'
                   AND dispatch_mode = 'open'
                   AND (assigned_driver_id IS NULL OR assigned_driver_id = '')
+                  AND id NOT IN (SELECT booking_id FROM driver_ride_rejections WHERE driver_id = ?)
                 ORDER BY created_at DESC
-            ")->fetchAll();
+            ");
+            $stmt->execute([$driverRow['id']]); $rows = $stmt->fetchAll();
             $nearby = [];
             foreach ($rows as $r) {
                 if (city_matches_nearby((string)$driverRow['city'], (string)$r['pickup_city'])) {
-                    $nearby[] = map_booking($r);
+                    $nearby[] = public_open_ride($r);
                 }
             }
             json_response(['rides' => $nearby, 'driverCity' => (string)$driverRow['city'], 'approvalStatus' => (string)$driverRow['approval_status']]);
         }
 
         if ($method === 'GET' && $path === '/driver/my-rides') {
+            if ($driverRow['approval_status'] !== 'approved') json_response(['rides' => []]);
             $stmt = $pdo->prepare('SELECT * FROM bookings WHERE assigned_driver_id = ? ORDER BY created_at DESC');
             $stmt->execute([$driverRow['id']]);
-            json_response(['rides' => array_map('map_booking', $stmt->fetchAll())]);
+            json_response(['rides' => array_map(fn($row) => $row['status'] === 'driver_offered' ? public_open_ride($row) : map_booking($row), $stmt->fetchAll())]);
         }
 
         if ($method === 'POST' && preg_match('#^/driver/rides/([^/]+)/accept$#', $path, $m)) {
             $bookingId = $m[1];
-            if ($driverRow['approval_status'] !== 'approved') {
+            if ($driverRow['approval_status'] !== 'approved' || !(bool)$driverRow['is_available']) {
                 json_response(['error' => 'Only admin-approved drivers can accept open rides.'], 403);
             }
             $chk = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $chk->execute([$bookingId]);
             $bk = $chk->fetch();
             if (!$bk) json_response(['error' => 'Ride not found.'], 404);
+            if ($bk['status'] === 'driver_offered' && $bk['assigned_driver_id'] === $driverRow['id']) {
+                $upd = $pdo->prepare("UPDATE bookings SET status = 'driver_assigned', status_note = 'Direct ride offer accepted by driver.' WHERE id = ? AND status = 'driver_offered' AND assigned_driver_id = ?");
+                $upd->execute([$bookingId, $driverRow['id']]);
+                if ($upd->rowCount() !== 1) json_response(['error' => 'Ride offer is no longer available.'], 409);
+                $chk->execute([$bookingId]); json_response(['booking' => map_booking($chk->fetch())]);
+            }
             if (!city_matches_nearby((string)$driverRow['city'], (string)$bk['pickup_city'])) {
                 json_response(['error' => "This open ride is only available to drivers registered near {$bk['pickup_city']}."], 403);
             }
+            $rejected = $pdo->prepare('SELECT 1 FROM driver_ride_rejections WHERE driver_id = ? AND booking_id = ?');
+            $rejected->execute([$driverRow['id'], $bookingId]);
+            if ($rejected->fetch()) json_response(['error' => 'You rejected this ride.'], 409);
 
             $assigned = [
                 'id' => (string)$driverRow['id'],
                 'name' => (string)$driverRow['full_name'],
                 'phone' => normalize_phone((string)$driverRow['mobile']),
                 'rating' => (float)$driverRow['rating'],
+                'driverPhotoUrl' => driver_photo((string)$driverRow['id']),
                 'vehicleNumber' => (string)$driverRow['vehicle_reg_number'],
                 'vehicleModel' => strtoupper((string)$driverRow['vehicle_category']) . ' (' . $driverRow['vehicle_reg_number'] . ')',
                 'badgeNumber' => (string)($driverRow['badge_number'] ?: ''),
@@ -1642,13 +1920,30 @@ try {
             json_response(['booking' => map_booking($sel->fetch())]);
         }
 
+        if ($method === 'POST' && preg_match('#^/driver/rides/([^/]+)/reject$#', $path, $m)) {
+            $direct = $pdo->prepare("UPDATE bookings SET status = 'pending_driver_assignment', assigned_driver_id = NULL, assigned_driver_json = NULL, status_note = 'Direct ride offer rejected by driver.' WHERE id = ? AND status = 'driver_offered' AND assigned_driver_id = ?");
+            $direct->execute([$m[1], $driverRow['id']]);
+            if ($direct->rowCount() === 1) json_response(['ok' => true]);
+            $stmt = $pdo->prepare("SELECT id FROM bookings WHERE id = ? AND status = 'pending_driver_assignment' AND dispatch_mode = 'open' AND assigned_driver_id IS NULL");
+            $stmt->execute([$m[1]]);
+            if (!$stmt->fetch()) json_response(['error' => 'Ride is no longer open.'], 409);
+            $pdo->prepare('INSERT IGNORE INTO driver_ride_rejections (driver_id, booking_id, created_at) VALUES (?, ?, ?)')->execute([$driverRow['id'], $m[1], gmdate('c')]);
+            json_response(['ok' => true]);
+        }
+
         if ($method === 'PATCH' && preg_match('#^/driver/rides/([^/]+)/status$#', $path, $m)) {
             $bookingId = $m[1];
             $status = trim((string)(read_json_body()['status'] ?? ''));
-            if ($status !== 'completed') json_response(['error' => 'Drivers can only mark assigned rides as completed.'], 400);
-            $note = "Trip marked Completed by Chauffeur {$driverRow['full_name']}.";
-            $upd = $pdo->prepare("UPDATE bookings SET status = 'completed', status_note = ? WHERE id = ? AND assigned_driver_id = ? AND status = 'driver_assigned'");
-            $upd->execute([$note, $bookingId, $driverRow['id']]);
+            if (!in_array($status, ['in_progress', 'completed'], true)) json_response(['error' => 'Drivers can only start or complete assigned rides.'], 400);
+            $rideStmt = $pdo->prepare('SELECT fare_breakdown_json FROM bookings WHERE id = ? AND assigned_driver_id = ?');
+            $rideStmt->execute([$bookingId, $driverRow['id']]); $ride = $rideStmt->fetch();
+            $percent = driver_commission_percent();
+            $fare = (float)((json_decode((string)($ride['fare_breakdown_json'] ?? '{}'), true) ?: [])['totalFare'] ?? 0);
+            $net = $fare - round($fare * $percent / 100);
+            $upd = $status === 'in_progress'
+                ? $pdo->prepare("UPDATE bookings SET status = 'in_progress', ride_started_at = ?, status_note = 'Trip started by driver.' WHERE id = ? AND assigned_driver_id = ? AND status = 'driver_assigned'")
+                : $pdo->prepare("UPDATE bookings SET status = 'completed', ride_completed_at = ?, driver_commission_percent = ?, driver_net_earning = ?, status_note = 'Trip completed by driver.' WHERE id = ? AND assigned_driver_id = ? AND status = 'in_progress'");
+            $upd->execute($status === 'in_progress' ? [gmdate('c'), $bookingId, $driverRow['id']] : [gmdate('c'), $percent, $net, $bookingId, $driverRow['id']]);
             if ($upd->rowCount() !== 1) json_response(['error' => 'Only an active assigned ride can be completed.'], 409);
             $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $sel->execute([$bookingId]);

@@ -22,10 +22,10 @@ export const MyBookingsPage: React.FC = () => {
   const filteredBookings = bookings.filter((b) => {
     if (filter === 'payment') return b.status === 'pending_payment';
     if (filter === 'pending') {
-      return b.status === 'pending_driver_assignment';
+      return b.status === 'pending_driver_assignment' || b.status === 'driver_offered';
     }
     if (filter === 'assigned') {
-      return b.status === 'driver_assigned';
+      return b.status === 'driver_assigned' || b.status === 'in_progress';
     }
     if (filter === 'completed') {
       return b.status === 'completed';
@@ -47,6 +47,8 @@ export const MyBookingsPage: React.FC = () => {
             <span>Driver Assigned</span>
           </span>
         );
+      case 'in_progress':
+        return <span className="inline-flex text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-full">Ride in progress</span>;
       case 'pending_driver_assignment':
         return (
           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full">
@@ -54,6 +56,8 @@ export const MyBookingsPage: React.FC = () => {
             <span>Pending</span>
           </span>
         );
+      case 'driver_offered':
+        return <span className="inline-flex text-[11px] font-bold text-amber-800 bg-amber-100 px-2.5 py-0.5 rounded-full">Awaiting driver acceptance</span>;
       case 'completed':
         return (
           <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700 bg-slate-200 px-2.5 py-0.5 rounded-full">
@@ -113,7 +117,7 @@ export const MyBookingsPage: React.FC = () => {
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Pending ({bookings.filter((b) => b.status === 'pending_driver_assignment').length})
+          Pending ({bookings.filter((b) => b.status === 'pending_driver_assignment' || b.status === 'driver_offered').length})
         </button>
         <button type="button" onClick={() => setFilter('payment')} className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap ${filter === 'payment' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}>
           Payment Pending ({bookings.filter((b) => b.status === 'pending_payment').length})
@@ -127,7 +131,7 @@ export const MyBookingsPage: React.FC = () => {
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          Assigned ({bookings.filter((b) => b.status === 'driver_assigned').length})
+          Assigned ({bookings.filter((b) => b.status === 'driver_assigned' || b.status === 'in_progress').length})
         </button>
         <button
           type="button"

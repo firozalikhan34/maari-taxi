@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS drivers (
   rating DECIMAL(3,2) NOT NULL DEFAULT 0,
   badge_number VARCHAR(64) DEFAULT '',
   documents_json JSON NOT NULL,
-  approval_status ENUM('pending', 'approved', 'declined') NOT NULL DEFAULT 'pending',
+  approval_status ENUM('pending', 'approved', 'declined', 'blocked') NOT NULL DEFAULT 'pending',
   status_note TEXT,
   is_available TINYINT(1) NOT NULL DEFAULT 1,
   applied_at VARCHAR(40) NOT NULL,
@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS bookings (
   estimated_distance_km INT NOT NULL,
   estimated_hours INT NOT NULL DEFAULT 4,
   fare_breakdown_json JSON NOT NULL,
+  driver_paid_at VARCHAR(40) NULL,
+  cash_collected_at VARCHAR(40) NULL,
+  coupon_code VARCHAR(24) NULL,
+  discount_amount DECIMAL(10,2) NOT NULL DEFAULT 0,
   payment_method VARCHAR(16) NOT NULL DEFAULT 'cash',
   payment_status VARCHAR(16) NOT NULL DEFAULT 'unpaid',
   razorpay_order_id VARCHAR(80) NULL,
@@ -121,8 +125,41 @@ CREATE TABLE IF NOT EXISTS bookings (
   status_note TEXT NOT NULL,
   assigned_driver_id VARCHAR(64) NULL,
   assigned_driver_json JSON NULL,
+  ride_started_at VARCHAR(40) NULL,
+  ride_completed_at VARCHAR(40) NULL,
+  review_rating TINYINT NULL,
+  review_text TEXT NULL,
+  reviewed_at VARCHAR(40) NULL,
+  driver_commission_percent DECIMAL(5,2) NULL,
+  driver_net_earning DECIMAL(10,2) NULL,
   UNIQUE KEY idx_bookings_razorpay_order_id (razorpay_order_id),
   UNIQUE KEY idx_bookings_razorpay_payment_id (razorpay_payment_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS driver_documents (
+  driver_id VARCHAR(64) NOT NULL,
+  kind VARCHAR(32) NOT NULL,
+  mime VARCHAR(32) NOT NULL,
+  content MEDIUMBLOB NOT NULL,
+  uploaded_at VARCHAR(40) NOT NULL,
+  PRIMARY KEY (driver_id, kind),
+  CONSTRAINT fk_driver_document_driver FOREIGN KEY (driver_id) REFERENCES drivers(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS driver_ride_rejections (
+  driver_id VARCHAR(64) NOT NULL,
+  booking_id VARCHAR(64) NOT NULL,
+  created_at VARCHAR(40) NOT NULL,
+  PRIMARY KEY (driver_id, booking_id),
+  CONSTRAINT fk_rejection_driver FOREIGN KEY (driver_id) REFERENCES drivers(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS driver_locations (
+  driver_id VARCHAR(64) PRIMARY KEY,
+  latitude DECIMAL(10,7) NOT NULL,
+  longitude DECIMAL(10,7) NOT NULL,
+  updated_at VARCHAR(40) NOT NULL,
+  CONSTRAINT fk_location_driver FOREIGN KEY (driver_id) REFERENCES drivers(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS fare_rules (
@@ -137,6 +174,7 @@ CREATE TABLE IF NOT EXISTS fare_rules (
   min_hours INT NOT NULL DEFAULT 1,
   driver_allowance DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   night_charge DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+  toll_tax DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   extra_km_rate DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   extra_hour_rate DECIMAL(10,2) NOT NULL DEFAULT 0.00,
   gst_percent DECIMAL(5,2) NOT NULL DEFAULT 5.00,
@@ -144,4 +182,14 @@ CREATE TABLE IF NOT EXISTS fare_rules (
   updated_at VARCHAR(40) NOT NULL,
   UNIQUE KEY uniq_vt_category (vehicle_type_id, ride_category),
   CONSTRAINT fk_fare_rule_vt FOREIGN KEY (vehicle_type_id) REFERENCES vehicle_types(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS coupons (
+  code VARCHAR(24) PRIMARY KEY,
+  discount_type ENUM('fixed', 'percent') NOT NULL,
+  discount_value DECIMAL(10,2) NOT NULL,
+  max_discount DECIMAL(10,2) NOT NULL DEFAULT 0,
+  expires_at VARCHAR(10) NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at VARCHAR(40) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -244,7 +244,7 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
             Estimated Fare Breakdown
           </h3>
           <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-            {fareBreakdown.billingMode === 'km_and_hours' ? 'KM + Hours Rate' : 'Hourly Rate'}
+            {draft.category === 'outstation' ? 'Per KM Rate' : fareBreakdown.billingMode === 'km_and_hours' ? 'KM + Hours Rate' : 'Hourly Rate'}
           </span>
         </div>
 
@@ -297,6 +297,8 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
               </span>
             </div>
           )}
+          {(fareBreakdown.tollTax ?? 0) > 0 && <div className="flex items-center justify-between text-slate-600"><span>Toll Tax</span><span>₹{fareBreakdown.tollTax?.toLocaleString('en-IN')}</span></div>}
+          {(fareBreakdown.discountAmount ?? 0) > 0 && <div className="flex items-center justify-between text-emerald-700 font-bold"><span>Coupon {fareBreakdown.couponCode}</span><span>-₹{fareBreakdown.discountAmount?.toLocaleString('en-IN')}</span></div>}
 
           <div className="flex items-center justify-between text-slate-600">
             <span>Applicable GST ({fareBreakdown.gstPercentApplied ?? 5}%)</span>
@@ -326,7 +328,7 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
             • Extra distance charged at ₹{fareBreakdown.extraKmRate}/KM
             {fareBreakdown.extraHourRate ? ` and extra time at ₹${fareBreakdown.extraHourRate}/Hr` : ''} if exceeded.
             <br />
-            • State highway tolls, parking receipts, and interstate permit taxes are payable directly on the journey as per actual receipts. Zero surge or platform convenience fees.
+            • Included toll tax is shown above. Additional parking and permit charges, if any, are payable against actual receipts.
           </p>
         </div>
       </div>

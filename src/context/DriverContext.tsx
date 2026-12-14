@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { BookingRecord, DriverRecord } from '../types';
 import { publicApi } from '../services/api';
 
@@ -14,6 +14,10 @@ interface DriverContextValue {
   refreshDriverRides: () => Promise<void>;
   acceptOpenRide: (bookingId: string) => Promise<void>;
   completeAssignedBooking: (bookingId: string) => Promise<void>;
+  startAssignedBooking: (bookingId: string) => Promise<void>;
+  rejectOpenRide: (bookingId: string) => Promise<void>;
+  setAvailability: (available: boolean) => Promise<void>;
+  refreshDriverProfile: () => Promise<void>;
 }
 
 const DriverContext = createContext<DriverContextValue | undefined>(undefined);
@@ -26,6 +30,8 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [assignedBookings, setAssignedBookings] = useState<BookingRecord[]>([]);
   const [isSyncingRides, setIsSyncingRides] = useState(false);
   const [error, setError] = useState('');
+  const seenOpenIds = useRef<Set<string> | null>(null);
+  const seenOfferIds = useRef<Set<string> | null>(null);
 
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_KEY);
@@ -58,6 +64,15 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         publicApi.getDriverMyRides(driverToken),
       ]);
       setOpenRides(open.rides);
+      if (seenOpenIds.current && open.rides.some((ride) => !seenOpenIds.current!.has(ride.id)) && 'Notification' in window && Notification.permission === 'granted') {
+        new Notification('New MaariGadi ride', { body: 'A new ride is available near your city.' });
+      }
+      seenOpenIds.current = new Set(open.rides.map((ride) => ride.id));
+      const offers = assigned.rides.filter((ride) => ride.status === 'driver_offered');
+      if (seenOfferIds.current && offers.some((ride) => !seenOfferIds.current!.has(ride.id)) && 'Notification' in window && Notification.permission === 'granted') {
+        new Notification('New direct ride offer', { body: 'Open the driver portal to accept or reject.' });
+      }
+      seenOfferIds.current = new Set(offers.map((ride) => ride.id));
       setAssignedBookings(assigned.rides);
       setError('');
     } catch (err) {
@@ -86,7 +101,38 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     await refreshDriverRides();
   };
 
-  return <DriverContext.Provider value={{ driver, driverToken, openRides, assignedBookings, isSyncingRides, error, login, logout, refreshDriverRides, acceptOpenRide, completeAssignedBooking }}>{children}</DriverContext.Provider>;
+  const startAssignedBooking = async (bookingId: string) => {
+    if (!driverToken) throw new Error('Please sign in again.');
+    await publicApi.updateDriverRideStatus(driverToken, bookingId, 'in_progress');
+    await refreshDriverRides();
+  };
+  const rejectOpenRide = async (bookingId: string) => {
+    if (!driverToken) throw new Error('Please sign in again.');
+    await publicApi.rejectOpenRide(driverToken, bookingId);
+    await refreshDriverRides();
+  };
+  const setAvailability = async (available: boolean) => {
+    if (!driverToken) throw new Error('Please sign in again.');
+    const result = await publicApi.setDriverAvailability(driverToken, available);
+    setDriver(result.driver);
+    await refreshDriverRides();
+  };
+  const refreshDriverProfile = async () => {
+    if (!driverToken) return;
+    const result = await publicApi.getDriverProfile(driverToken);
+    setDriver(result.driver);
+  };
+
+  useEffect(() => {
+    if (!driverToken || !assignedBookings.some((ride) => ride.status === 'in_progress')) return;
+    if (!('geolocation' in navigator)) return;
+    const watcher = navigator.geolocation.watchPosition((position) => {
+      void publicApi.updateDriverLocation(driverToken, position.coords.latitude, position.coords.longitude).catch(() => {});
+    }, () => {}, { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 });
+    return () => navigator.geolocation.clearWatch(watcher);
+  }, [driverToken, assignedBookings]);
+
+  return <DriverContext.Provider value={{ driver, driverToken, openRides, assignedBookings, isSyncingRides, error, login, logout, refreshDriverRides, refreshDriverProfile, acceptOpenRide, rejectOpenRide, startAssignedBooking, completeAssignedBooking, setAvailability }}>{children}</DriverContext.Provider>;
 };
 
 export const useDriver = () => {

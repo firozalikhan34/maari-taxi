@@ -85,16 +85,17 @@ export function buildDefaultFareRule(vehicle: Vehicle, rideCategory: RideCategor
       vehicleTypeId: vehicle.id,
       rideCategory: 'outstation',
       billingMode: 'km_and_hours',
-      baseFare: Math.round(200 * mult),
+      baseFare: 0,
       perKmRate: vehicle.ratePerKm,
-      perHourRate: Math.round(110 * mult),
-      minKm: 150,
+      perHourRate: 0,
+      minKm: 250,
       minHours: 4,
-      driverAllowance: 350,
+      driverAllowance: 300,
       nightCharge: 0,
+      tollTax: 0,
       extraKmRate: vehicle.ratePerKm,
       extraHourRate: Math.round(130 * mult),
-      gstPercent: 5,
+      gstPercent: 0,
       isActive: true,
     };
   }
@@ -161,13 +162,16 @@ export function calculateDynamicFare(params: {
   distanceKm: number;
   hours: number;
   pickupDate?: string;
+  pickupTime?: string;
   returnDate?: string;
 }): FareBreakdown {
-  const { vehicle, rule, category, tripType, distanceKm, hours, pickupDate, returnDate } = params;
+  const { vehicle, rule, category, tripType, distanceKm, hours, pickupDate, pickupTime, returnDate } = params;
 
   const roundedKm = Math.max(0, Math.round(distanceKm));
-  const billableKm =
-    rule.billingMode === 'km_and_hours'
+  const tripDays = calculateTripDays(tripType, pickupDate, returnDate);
+  const billableKm = category === 'outstation'
+    ? tripType === 'round-trip' ? Math.max(roundedKm, Math.max(250, rule.minKm || 0) * tripDays) : roundedKm
+    : rule.billingMode === 'km_and_hours'
       ? Math.max(Math.max(1, roundedKm), rule.minKm || 0)
       : roundedKm;
 
@@ -181,11 +185,11 @@ export function calculateDynamicFare(params: {
   }
   const billableHours = Math.max(Math.max(1, Math.round(hours)), pkgMinHours);
 
-  const baseFare = Math.round(rule.baseFare || 0);
+  const baseFare = category === 'outstation' ? 0 : Math.round(rule.baseFare || 0);
   let distanceCharge = 0;
   let extraKmCharged = 0;
 
-  if (rule.billingMode === 'km_and_hours') {
+  if (category === 'outstation' || rule.billingMode === 'km_and_hours') {
     distanceCharge = Math.round(billableKm * (rule.perKmRate || 0));
   } else if ((rule.perKmRate || 0) > 0) {
     distanceCharge = Math.round(billableKm * (rule.perKmRate || 0));
@@ -207,15 +211,18 @@ export function calculateDynamicFare(params: {
     }
   }
 
-  const hourlyCharge = Math.round(billableHours * (rule.perHourRate || 0));
+  const hourlyCharge = category === 'outstation' ? 0 : Math.round(billableHours * (rule.perHourRate || 0));
 
   const allowanceMultiplier =
-    tripType === 'round-trip' ? calculateTripDays(tripType, pickupDate, returnDate) : 1;
+    tripType === 'round-trip' ? tripDays : 1;
   const driverAllowance = Math.round((rule.driverAllowance || 0) * allowanceMultiplier);
-  const nightCharge = Math.round(rule.nightCharge || 0);
+  const timeMatch = /^\s*(\d{1,2}):\d{2}\s*(AM|PM)?/i.exec(pickupTime || '');
+  const hour = timeMatch ? (Number(timeMatch[1]) % (timeMatch[2] ? 12 : 24)) + (timeMatch[2]?.toUpperCase() === 'PM' ? 12 : 0) : NaN;
+  const nightCharge = Number.isFinite(hour) && (hour >= 23 || hour < 5) ? Math.round(rule.nightCharge || 0) : 0;
+  const tollTax = category === 'outstation' ? Math.round(rule.tollTax || 0) : 0;
 
-  const subtotal = baseFare + distanceCharge + hourlyCharge + driverAllowance + nightCharge;
-  const gstPercent = Number(rule.gstPercent ?? 5);
+  const subtotal = baseFare + distanceCharge + hourlyCharge + driverAllowance + nightCharge + tollTax;
+  const gstPercent = category === 'outstation' ? 0 : Number(rule.gstPercent ?? 5);
   const gstAmount = Math.round(subtotal * (gstPercent / 100));
   const totalFare = subtotal + gstAmount;
 
@@ -225,6 +232,7 @@ export function calculateDynamicFare(params: {
     hourlyCharge,
     driverAllowance,
     nightCharge,
+    tollTax,
     gstAmount,
     totalFare,
     extraKmRate: rule.extraKmRate || rule.perKmRate || vehicle.ratePerKm || 12,

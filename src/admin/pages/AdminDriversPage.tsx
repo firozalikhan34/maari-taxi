@@ -15,6 +15,7 @@ import {
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { adminApi, AdminAuthError } from '../services/adminApi';
 import { CityItem, DriverApprovalStatus, DriverRecord, Vehicle } from '../../types';
+import { DriverDocumentKind } from '../../types';
 
 interface DriverFormState {
   fullName: string;
@@ -43,7 +44,7 @@ const EMPTY_FORM: DriverFormState = {
   city: '',
   address: '',
   experienceYears: 3,
-  approvalStatus: 'approved',
+  approvalStatus: 'pending',
   badgeNumber: '',
   statusNote: '',
 };
@@ -176,6 +177,8 @@ export const AdminDriversPage: React.FC = () => {
         ? 'Approved by MaariGadi Admin. Driver login and portal unlocked.'
         : nextStatus === 'declined'
         ? 'Declined by Admin during document compliance verification.'
+        : nextStatus === 'blocked'
+        ? 'Driver blocked by Admin.'
         : 'Moved to pending review queue.';
     try {
       await adminApi.updateDriverStatus(token, drv.id, {
@@ -207,6 +210,16 @@ export const AdminDriversPage: React.FC = () => {
       if (err instanceof AdminAuthError) logout();
       else setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Delete failed' });
     }
+  };
+
+  const viewDocument = async (driverId: string, kind: DriverDocumentKind) => {
+    if (!token) return;
+    try {
+      const blob = await adminApi.getDriverDocument(token, driverId, kind);
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (err) { setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Could not open document.' }); }
   };
 
   return (
@@ -248,7 +261,7 @@ export const AdminDriversPage: React.FC = () => {
       {/* Filter Tabs + Search */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
-          {(['all', 'pending', 'approved', 'declined'] as const).map((tab) => (
+          {(['all', 'pending', 'approved', 'declined', 'blocked'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -328,6 +341,7 @@ export const AdminDriversPage: React.FC = () => {
                           <XCircle className="w-3 h-3" /> Declined
                         </span>
                       )}
+                      {drv.approvalStatus === 'blocked' && <span className="inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-800 text-white">Blocked</span>}
                     </td>
                     <td className="py-3 px-4">
                       <div className="flex items-center justify-end gap-1.5 flex-wrap">
@@ -349,6 +363,7 @@ export const AdminDriversPage: React.FC = () => {
                             Decline
                           </button>
                         )}
+                        {drv.approvalStatus === 'approved' && <button type="button" onClick={() => handleStatusChange(drv, 'blocked')} className="px-2.5 py-1 rounded-lg bg-slate-800 text-white font-bold text-[11px]">Block</button>}
                         <button
                           type="button"
                           onClick={() => setViewingDriver(drv)}
@@ -438,14 +453,14 @@ export const AdminDriversPage: React.FC = () => {
               <span className="text-[10px] text-slate-400 uppercase font-bold block">Submitted Documents</span>
               <div className="flex flex-wrap gap-2">
                 {Object.entries(viewingDriver.documentsUploaded || {}).map(([docKey, uploaded]) => (
-                  <span
+                  <button type="button" onClick={() => uploaded && viewDocument(viewingDriver.id, docKey as DriverDocumentKind)} disabled={!uploaded}
                     key={docKey}
                     className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                       uploaded ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'
                     }`}
                   >
                     {docKey}: {uploaded ? 'Uploaded' : 'Missing'}
-                  </span>
+                  </button>
                 ))}
               </div>
             </div>
@@ -598,6 +613,7 @@ export const AdminDriversPage: React.FC = () => {
                     <option value="approved">Approved</option>
                     <option value="pending">Pending</option>
                     <option value="declined">Declined</option>
+                    {editingDriver && <option value="blocked">Blocked</option>}
                   </select>
                 </div>
                 <div>

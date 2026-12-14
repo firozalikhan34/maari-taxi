@@ -4,6 +4,7 @@ import {
   CustomerRecord,
   DriverApprovalStatus,
   DriverRecord,
+  DriverDocumentKind,
   FareRule,
   FleetVehicle,
   Vehicle,
@@ -35,6 +36,18 @@ export interface AdminStats {
   bookingsTotal: number;
   bookingsPending: number;
 }
+
+export interface PaymentRow {
+  bookingId: string; createdAt: string; customerName: string; driverName: string;
+  status: string; paymentMethod: string; paymentStatus: string;
+  fare: number; commission: number; driverNet: number;
+  cashCollectedAt: string | null; driverPaidAt: string | null;
+}
+export interface PaymentSummary {
+  onlineReceived: number; cashCommissionReceived: number; cashCommissionDue: number;
+  driverPayable: number; driverPaid: number;
+}
+export interface CouponRecord { code: string; discountType: 'fixed' | 'percent'; discountValue: number; maxDiscount: number; expiresAt: string; isActive: boolean; }
 
 export class AdminAuthError extends Error {
   status: number;
@@ -88,6 +101,12 @@ export const adminApi = {
     }),
 
   getStats: (token: string) => adminRequest<{ stats: AdminStats }>('/admin/stats', token),
+  getPayments: (token: string) => adminRequest<{ payments: PaymentRow[]; summary: PaymentSummary }>('/admin/payments', token),
+  settlePayment: (token: string, bookingId: string, kind: 'driver_paid' | 'cash_commission_collected') =>
+    adminRequest<{ ok: boolean }>(`/admin/payments/${encodeURIComponent(bookingId)}/settlement`, token, { method: 'PATCH', body: JSON.stringify({ kind }) }),
+  getCoupons: (token: string) => adminRequest<{ coupons: CouponRecord[] }>('/admin/coupons', token),
+  createCoupon: (token: string, coupon: Omit<CouponRecord, 'isActive'>) => adminRequest<{ ok: boolean }>('/admin/coupons', token, { method: 'POST', body: JSON.stringify(coupon) }),
+  setCouponActive: (token: string, code: string, isActive: boolean) => adminRequest<{ ok: boolean }>(`/admin/coupons/${encodeURIComponent(code)}`, token, { method: 'PATCH', body: JSON.stringify({ isActive }) }),
 
   // Drivers
   getDrivers: (token: string, params?: { status?: string; q?: string }) => {
@@ -99,6 +118,11 @@ export const adminApi = {
       `/admin/drivers${qs ? `?${qs}` : ''}`,
       token
     );
+  },
+  getDriverDocument: async (token: string, id: string, kind: DriverDocumentKind): Promise<Blob> => {
+    const res = await fetch(`${API_BASE}/admin/drivers/${encodeURIComponent(id)}/documents/${kind}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error('Could not open driver document.');
+    return res.blob();
   },
 
   createDriver: (

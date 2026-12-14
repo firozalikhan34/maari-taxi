@@ -31,6 +31,9 @@ export const BookingPage: React.FC = () => {
   const { draft, updateDraft, createBookingFromDraft, syncBooking, userProfile, vehicleTypes, fareRules, isLoadingData } = useBooking();
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'online'>('cash');
   const [onlineAvailable, setOnlineAvailable] = useState(false);
+  const [couponCode, setCouponCode] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number; baseFare: number } | null>(null);
+  const [couponMessage, setCouponMessage] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -119,11 +122,18 @@ export const BookingPage: React.FC = () => {
       distanceKm: estimatedDistanceKm,
       hours: estimatedHours,
       pickupDate: draft.pickupDate,
+      pickupTime: draft.pickupTime,
       returnDate: draft.returnDate,
     });
   };
 
   const fareBreakdown = calculateFare(selectedVehicle);
+  const activeCoupon = appliedCoupon?.baseFare === fareBreakdown.totalFare ? appliedCoupon : null;
+  const finalFareBreakdown = activeCoupon ? { ...fareBreakdown, couponCode: activeCoupon.code, discountAmount: activeCoupon.discount, totalFare: fareBreakdown.totalFare - activeCoupon.discount } : fareBreakdown;
+  const applyCoupon = async () => {
+    try { const result = await publicApi.validateCoupon(couponCode.trim(), fareBreakdown.totalFare); setAppliedCoupon({ ...result, baseFare: fareBreakdown.totalFare }); setCouponMessage(`Coupon applied: ₹${result.discount} off`); }
+    catch (e) { setAppliedCoupon(null); setCouponMessage(e instanceof Error ? e.message : 'Coupon could not be applied.'); }
+  };
 
   const validateStep = (step: number): boolean => {
     const newErrors: Record<string, string> = {};
@@ -197,7 +207,7 @@ export const BookingPage: React.FC = () => {
             rule: findMatchingFareRule(fareRules, selectedVehicle, draft.category),
             category: draft.category, tripType: draft.tripType,
             distanceKm: quote.distanceKm, hours: quote.hours,
-            pickupDate: draft.pickupDate, returnDate: draft.returnDate,
+            pickupDate: draft.pickupDate, pickupTime: draft.pickupTime, returnDate: draft.returnDate,
           });
           if (freshFare.totalFare !== fareBreakdown.totalFare) {
             updateDraft({ estimatedDistanceKm: quote.distanceKm, estimatedHours: quote.hours, distanceSource: quote.providerLabel });
@@ -205,13 +215,13 @@ export const BookingPage: React.FC = () => {
             return;
           }
         }
-        const created = await createBookingFromDraft(paymentMethod, quote);
+        const created = await createBookingFromDraft(paymentMethod, quote, activeCoupon?.code);
         if (created) {
           createdId = created.id;
           if (paymentMethod === 'cash') {
             navigate(`/booking-success?id=${created.id}`);
           } else {
-            if (created.fareBreakdown.totalFare !== fareBreakdown.totalFare) {
+            if (created.fareBreakdown.totalFare !== finalFareBreakdown.totalFare) {
               navigate(`/bookings/${created.id}`, { state: { paymentError: 'Fare changed while booking. Review the updated amount before paying.' } });
               return;
             }
@@ -412,12 +422,12 @@ export const BookingPage: React.FC = () => {
 
         {/* Step 5: Booking Summary */}
         {currentStep === 5 && (
-          <BookingSummaryView
+          <><div className="bg-white border border-slate-200 rounded-2xl p-4 mb-4"><label className="block text-sm font-bold mb-2">Coupon code</label><div className="flex gap-2"><input value={couponCode} onChange={e => { setCouponCode(e.target.value.toUpperCase()); setAppliedCoupon(null); setCouponMessage(''); }} placeholder="Enter code" className="min-w-0 flex-1 border rounded-xl px-3 py-2" /><button type="button" onClick={applyCoupon} className="bg-slate-900 text-white px-4 rounded-xl font-bold">Apply</button></div>{couponMessage && <p className="text-xs mt-2 text-slate-600">{couponMessage}</p>}{appliedCoupon && !activeCoupon && <p className="text-xs mt-2 text-amber-700">Fare changed. Apply the coupon again.</p>}</div><BookingSummaryView
             draft={draft}
             vehicle={selectedVehicle}
             estimatedDistanceKm={estimatedDistanceKm}
             estimatedHours={estimatedHours}
-            fareBreakdown={fareBreakdown}
+            fareBreakdown={finalFareBreakdown}
             paymentMethod={paymentMethod}
             onPaymentMethodChange={setPaymentMethod}
             onlineAvailable={onlineAvailable}
@@ -425,7 +435,7 @@ export const BookingPage: React.FC = () => {
             onConfirm={handleConfirmBooking}
             isSubmitting={isSubmitting}
             errors={errors}
-          />
+          /></>
         )}
       </div>
 

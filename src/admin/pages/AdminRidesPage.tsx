@@ -162,6 +162,8 @@ export const AdminRidesPage: React.FC = () => {
       (b) => b.status === 'pending_driver_assignment' && b.dispatchMode === 'open'
     ).length,
     driver_assigned: bookings.filter((b) => b.status === 'driver_assigned').length,
+    driver_offered: bookings.filter((b) => b.status === 'driver_offered').length,
+    in_progress: bookings.filter((b) => b.status === 'in_progress').length,
     completed: bookings.filter((b) => b.status === 'completed').length,
     cancelled: bookings.filter((b) => b.status === 'cancelled').length,
   };
@@ -269,6 +271,8 @@ export const AdminRidesPage: React.FC = () => {
             { id: 'pending_payment', label: `Payment Pending (${counts.pending_payment})` },
             { id: 'pending_driver_assignment', label: `Pending (${counts.pending_driver_assignment})` },
             { id: 'driver_assigned', label: `Assigned (${counts.driver_assigned})` },
+            { id: 'driver_offered', label: `Offered (${counts.driver_offered})` },
+            { id: 'in_progress', label: `In Progress (${counts.in_progress})` },
             { id: 'completed', label: `Completed (${counts.completed})` },
             { id: 'cancelled', label: `Cancelled (${counts.cancelled})` },
           ].map((tab) => (
@@ -351,6 +355,8 @@ export const AdminRidesPage: React.FC = () => {
                           Driver Assigned
                         </span>
                       )}
+                      {bk.status === 'driver_offered' && <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800">Awaiting driver acceptance</span>}
+                      {bk.status === 'in_progress' && <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">Ride in progress</span>}
                       {bk.status === 'completed' && (
                         <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-800">
                           Completed
@@ -554,7 +560,7 @@ export const AdminRidesPage: React.FC = () => {
                   </button>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {bk.status !== 'completed' && bk.status !== 'cancelled' && bk.status !== 'pending_payment' && (
+                    {(bk.status === 'driver_assigned' || bk.status === 'in_progress') && (
                       <button
                         type="button"
                         disabled={busyId === bk.id}

@@ -4,6 +4,7 @@ import {
   BookingRecord,
   CityItem,
   DriverRecord,
+  DriverDocumentUploads,
   FareRule,
   FleetVehicle,
   RideCategory,
@@ -25,12 +26,7 @@ interface DriverSignupInput {
   city: string;
   address: string;
   experienceYears: number;
-  documentsUploaded: {
-    profilePhoto: boolean;
-    drivingLicence: boolean;
-    vehicleRc: boolean;
-    insurance: boolean;
-  };
+  documents: DriverDocumentUploads;
 }
 
 interface BookingContextType {
@@ -46,7 +42,7 @@ interface BookingContextType {
   bookings: BookingRecord[];
   refreshBookings: () => Promise<void>;
   syncBooking: (booking: BookingRecord) => void;
-  createBookingFromDraft: (paymentMethod?: 'cash' | 'online', quote?: { distanceKm: number; hours: number; quoteToken?: string }) => Promise<BookingRecord | null>;
+  createBookingFromDraft: (paymentMethod?: 'cash' | 'online', quote?: { distanceKm: number; hours: number; quoteToken?: string }, couponCode?: string) => Promise<BookingRecord | null>;
   cancelBooking: (id: string, reason?: string) => Promise<boolean>;
   getBookingById: (id: string) => BookingRecord | undefined;
   userProfile: UserProfile;
@@ -258,10 +254,11 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   };
 
-  const createBookingFromDraft = async (paymentMethod: 'cash' | 'online' = 'cash', quote?: { distanceKm: number; hours: number; quoteToken?: string }): Promise<BookingRecord | null> => {
+  const createBookingFromDraft = async (paymentMethod: 'cash' | 'online' = 'cash', quote?: { distanceKm: number; hours: number; quoteToken?: string }, couponCode?: string): Promise<BookingRecord | null> => {
     const metrics = quote || resolveDraftMetrics(draft);
     const res = await publicApi.createBooking({
       paymentMethod,
+      couponCode,
       distanceQuoteToken: quote?.quoteToken,
       category: draft.category,
       tripType: draft.tripType,
@@ -356,7 +353,7 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       city: appData.city,
       address: appData.address,
       experienceYears: appData.experienceYears,
-      documentsUploaded: appData.documentsUploaded,
+      documents: appData.documents,
     });
 
     return res.driver;

@@ -13,6 +13,8 @@ import {
   ExternalLink,
   Calculator,
   Navigation,
+  Wallet,
+  TicketPercent,
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 
@@ -36,6 +38,8 @@ export const AdminLayout: React.FC = () => {
   const navItems = [
     { to: '/admin/dashboard', label: 'Overview', icon: LayoutDashboard },
     { to: '/admin/rides', label: 'Rides & Bookings', icon: Navigation },
+    { to: '/admin/payments', label: 'Payments & Settlements', icon: Wallet },
+    { to: '/admin/coupons', label: 'Coupon Codes', icon: TicketPercent },
     { to: '/admin/drivers', label: 'Drivers & Approvals', icon: UserCheck },
     { to: '/admin/cities', label: 'Cities & Airports', icon: MapPin },
     { to: '/admin/fleet', label: 'Vehicle Types & Fleet', icon: Car },

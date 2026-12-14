@@ -36,9 +36,9 @@ const CATEGORY_META: Record<
 > = {
   outstation: {
     label: 'Outstation',
-    shortTag: 'KM + Hours Billing',
+    shortTag: 'Per KM Billing',
     description:
-      'Intercity rides calculate fare using both distance in KM (per-km rate) and duration in Hours (per-hour rate), plus base fare, allowance & GST.',
+      'One-way: KM x rate + driver allowance + toll. Round trip: at least 250 KM per day, plus allowance per day. Night charge applies for pickups from 11 PM to 5 AM.',
     defaultBillingMode: 'km_and_hours',
     icon: Compass,
   },
@@ -77,6 +77,7 @@ export const AdminFareConfigPage: React.FC = () => {
   const [simTripType, setSimTripType] = useState<TripType>('one-way');
   const [simKm, setSimKm] = useState<number>(180);
   const [simHours, setSimHours] = useState<number>(5);
+  const [simTime, setSimTime] = useState('08:00');
 
   const buildDraftMap = useCallback(
     (vts: Vehicle[], rules: FareRule[]): Record<string, FareRule> => {
@@ -178,6 +179,7 @@ export const AdminFareConfigPage: React.FC = () => {
       draft.minHours !== saved.minHours ||
       draft.driverAllowance !== saved.driverAllowance ||
       draft.nightCharge !== saved.nightCharge ||
+      draft.tollTax !== saved.tollTax ||
       draft.extraKmRate !== saved.extraKmRate ||
       draft.extraHourRate !== saved.extraHourRate ||
       draft.gstPercent !== saved.gstPercent ||
@@ -208,6 +210,7 @@ export const AdminFareConfigPage: React.FC = () => {
         minHours: Math.max(1, Math.round(Number(draft.minHours) || 1)),
         driverAllowance: Number(draft.driverAllowance) || 0,
         nightCharge: Number(draft.nightCharge) || 0,
+        tollTax: Number(draft.tollTax) || 0,
         extraKmRate: Number(draft.extraKmRate) || 0,
         extraHourRate: Number(draft.extraHourRate) || 0,
         gstPercent: Math.max(0, Math.min(50, Number(draft.gstPercent) || 0)),
@@ -271,8 +274,9 @@ export const AdminFareConfigPage: React.FC = () => {
       tripType: simTripType,
       distanceKm: simKm,
       hours: simHours,
+      pickupTime: simTime,
     });
-  }, [simVehicle, activeCategory, drafts, simTripType, simKm, simHours]);
+  }, [simVehicle, activeCategory, drafts, simTripType, simKm, simHours, simTime]);
 
   const activeMeta = CATEGORY_META[activeCategory];
 
@@ -347,7 +351,7 @@ export const AdminFareConfigPage: React.FC = () => {
               <div className="text-sm font-extrabold text-slate-900">{meta.label} Rides</div>
               <div className="text-[11px] text-slate-500 mt-0.5">
                 {cat === 'outstation'
-                  ? 'Distance (KM) + Time (Hours)'
+                  ? 'Distance (KM) tariff'
                   : cat === 'local'
                   ? 'Hourly disposal tariff'
                   : 'Airport hourly tariff'}
@@ -422,6 +426,7 @@ export const AdminFareConfigPage: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <select
                         value={rule.billingMode}
+                        disabled={activeCategory === 'outstation'}
                         onChange={(e) =>
                           updateRuleField(vt.id, activeCategory, {
                             billingMode: e.target.value as FareBillingMode,
@@ -429,7 +434,7 @@ export const AdminFareConfigPage: React.FC = () => {
                         }
                         className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 focus:outline-none focus:border-amber-500"
                       >
-                        <option value="km_and_hours">KM + Hours Billing</option>
+                        <option value="km_and_hours">Per KM / Standard</option>
                         <option value="hours">Hourly Billing Only</option>
                       </select>
 
@@ -577,6 +582,12 @@ export const AdminFareConfigPage: React.FC = () => {
                       />
                     </div>
 
+                    {activeCategory === 'outstation' && <div>
+                      <label className="block font-bold text-slate-600 mb-1">Toll Tax (₹)</label>
+                      <input type="number" min={0} value={rule.tollTax ?? 0}
+                        onChange={(e) => updateRuleField(vt.id, activeCategory, { tollTax: Math.max(0, Number(e.target.value) || 0) })}
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 font-bold text-slate-900" />
+                    </div>}
                     <div>
                       <label className="block font-bold text-slate-600 mb-1">
                         Extra KM Rate (₹)
@@ -722,6 +733,10 @@ export const AdminFareConfigPage: React.FC = () => {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
+                  <label className="block font-bold text-slate-700 mb-1">Pickup time</label>
+                  <input type="time" value={simTime} onChange={(e) => setSimTime(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50" />
+                </div>
+                <div>
                   <label className="block font-bold text-slate-700 mb-1">
                     Distance (KM)
                   </label>
@@ -755,7 +770,7 @@ export const AdminFareConfigPage: React.FC = () => {
                 <div className="flex items-center justify-between text-slate-500 pb-1.5 border-b border-slate-200">
                   <span className="font-bold text-slate-800">Fare Breakdown</span>
                   <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-amber-100 text-amber-900">
-                    {simResult.billingMode === 'km_and_hours' ? 'KM + Hours' : 'Hourly'}
+                    {activeCategory === 'outstation' ? 'Per KM' : simResult.billingMode === 'km_and_hours' ? 'KM + Hours' : 'Hourly'}
                   </span>
                 </div>
 
@@ -803,6 +818,7 @@ export const AdminFareConfigPage: React.FC = () => {
                     </span>
                   </div>
                 )}
+                {(simResult.tollTax ?? 0) > 0 && <div className="flex items-center justify-between"><span>Toll Tax</span><span>₹{simResult.tollTax?.toLocaleString('en-IN')}</span></div>}
 
                 <div className="flex justify-between text-slate-600">
                   <span>GST ({simResult.gstPercentApplied ?? 5}%)</span>

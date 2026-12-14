@@ -68,6 +68,7 @@ export interface FareRule {
   minHours: number;
   driverAllowance: number;
   nightCharge: number;
+  tollTax?: number;
   extraKmRate: number;
   extraHourRate: number;
   gstPercent: number;
@@ -81,7 +82,10 @@ export interface FareBreakdown {
   hourlyCharge?: number;
   driverAllowance: number;
   nightCharge?: number;
+  tollTax?: number;
   gstAmount: number;
+  discountAmount?: number;
+  couponCode?: string;
   totalFare: number;
   extraKmRate: number;
   extraHourRate?: number;
@@ -136,7 +140,9 @@ export interface BookingDraft {
 export type BookingStatus = 
   | 'pending_payment'
   | 'pending_driver_assignment'
+  | 'driver_offered'
   | 'driver_assigned'
+  | 'in_progress'
   | 'completed'
   | 'cancelled';
 
@@ -184,6 +190,12 @@ export interface BookingRecord {
   dispatchMode?: DispatchMode;
   statusNote: string;
   assignedDriver?: AssignedDriver;
+  rideStartedAt?: string;
+  rideCompletedAt?: string;
+  reviewRating?: number;
+  reviewText?: string;
+  couponCode?: string;
+  discountAmount?: number;
 }
 
 export interface DriverApplication {
@@ -201,13 +213,42 @@ export interface DriverApplication {
   documentsUploaded: {
     profilePhoto: boolean;
     drivingLicence: boolean;
+    aadhaar: boolean;
     vehicleRc: boolean;
     insurance: boolean;
   };
   status: 'under_review' | 'approved' | 'rejected';
 }
 
-export type DriverApprovalStatus = 'pending' | 'approved' | 'declined';
+export type DriverApprovalStatus = 'pending' | 'approved' | 'declined' | 'blocked';
+
+export type DriverDocumentKind = 'profilePhoto' | 'drivingLicence' | 'aadhaar' | 'vehicleRc' | 'insurance';
+export type DriverDocumentUploads = Partial<Record<DriverDocumentKind, string>>;
+
+export interface DriverEarning {
+  bookingId: string;
+  completedAt: string;
+  fare: number;
+  commission: number;
+  netEarning: number;
+  paymentMethod: string;
+  settledAt?: string;
+}
+
+export interface DriverEarningsReport {
+  commissionPercent: number;
+  rides: DriverEarning[];
+  netTotal: number;
+  onlinePayable: number;
+  cashCommissionDue: number;
+}
+
+export interface DriverReview {
+  bookingId: string;
+  rating: number;
+  review: string;
+  reviewedAt: string;
+}
 
 export interface DriverRecord {
   id: string;
@@ -225,6 +266,7 @@ export interface DriverRecord {
   documentsUploaded: {
     profilePhoto: boolean;
     drivingLicence: boolean;
+    aadhaar: boolean;
     vehicleRc: boolean;
     insurance: boolean;
   };

@@ -36,6 +36,8 @@ import { AdminFleetPage } from './admin/pages/AdminFleetPage';
 import { AdminFareConfigPage } from './admin/pages/AdminFareConfigPage';
 import { AdminCustomersPage } from './admin/pages/AdminCustomersPage';
 import { AdminRidesPage } from './admin/pages/AdminRidesPage';
+import { AdminPaymentsPage } from './admin/pages/AdminPaymentsPage';
+import { AdminCouponsPage } from './admin/pages/AdminCouponsPage';
 
 import { AdminSettingsPage } from './admin/pages/AdminSettingsPage';
 
@@ -105,6 +107,8 @@ export default function App() {
               <Route path="login" element={<AdminLoginPage />} />
               <Route path="dashboard" element={<AdminDashboardPage />} />
               <Route path="rides" element={<AdminRidesPage />} />
+              <Route path="payments" element={<AdminPaymentsPage />} />
+              <Route path="coupons" element={<AdminCouponsPage />} />
               <Route path="drivers" element={<AdminDriversPage />} />
               <Route path="cities" element={<AdminCitiesPage />} />
               <Route path="fleet" element={<AdminFleetPage />} />

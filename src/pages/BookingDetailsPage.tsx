@@ -32,10 +32,20 @@ export const BookingDetailsPage: React.FC = () => {
   const [cancelReason, setCancelReason] = useState('Change of travel plan');
   const [cancelError, setCancelError] = useState('');
   const [isCancelling, setIsCancelling] = useState(false);
+  const [rating, setRating] = useState(5);
+  const [review, setReview] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [driverLocation, setDriverLocation] = useState<{ latitude: number; longitude: number; updatedAt: string } | null>(null);
 
   const booking = id ? getBookingById(id) : undefined;
 
   useEffect(() => { void refreshBookings().catch(() => {}); }, [refreshBookings]);
+  useEffect(() => {
+    if (!booking || !['driver_assigned', 'in_progress'].includes(booking.status)) return;
+    const update = () => { void publicApi.getDriverLocation(booking.id, booking.customerPhone).then((res) => setDriverLocation(res.location)).catch(() => setDriverLocation(null)); };
+    update(); const timer = window.setInterval(update, 20000); return () => window.clearInterval(timer);
+  }, [booking?.id, booking?.customerPhone, booking?.status]);
 
   if (!booking) {
     return (
@@ -91,6 +101,13 @@ export const BookingDetailsPage: React.FC = () => {
     } finally { setIsPaying(false); }
   };
 
+  const handleReview = async () => {
+    setReviewBusy(true); setReviewError('');
+    try { const result = await publicApi.reviewBooking(booking.id, booking.customerPhone, rating, review); syncBooking(result.booking); }
+    catch (err) { setReviewError(err instanceof Error ? err.message : 'Could not save review.'); }
+    finally { setReviewBusy(false); }
+  };
+
   return (
     <div className="space-y-6 pb-20 max-w-3xl mx-auto px-3.5 sm:px-6 py-6 sm:py-8">
       {/* Top Bar Navigation */}
@@ -137,15 +154,15 @@ export const BookingDetailsPage: React.FC = () => {
           <div>
             {booking.status === 'pending_payment' ? (
               <span className="text-xs font-bold text-amber-900 bg-amber-100 px-3 py-1 rounded-full">Payment Pending</span>
-            ) : booking.status === 'driver_assigned' ? (
+            ) : booking.status === 'driver_assigned' || booking.status === 'in_progress' ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 bg-emerald-100 px-3 py-1 rounded-full">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700" />
-                <span>Driver Assigned</span>
+                <span>{booking.status === 'in_progress' ? 'Ride in progress' : 'Driver Assigned'}</span>
               </span>
-            ) : booking.status === 'pending_driver_assignment' ? (
+            ) : booking.status === 'pending_driver_assignment' || booking.status === 'driver_offered' ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900 bg-amber-100 px-3 py-1 rounded-full">
                 <ShieldCheck className="w-3.5 h-3.5 text-amber-700" />
-                <span>Pending</span>
+                <span>{booking.status === 'driver_offered' ? 'Awaiting driver acceptance' : 'Pending'}</span>
               </span>
             ) : booking.status === 'completed' ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-slate-200 px-3 py-1 rounded-full">
@@ -191,9 +208,7 @@ export const BookingDetailsPage: React.FC = () => {
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pt-1">
               <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-full bg-emerald-200 text-emerald-900 font-bold flex items-center justify-center text-base shrink-0">
-                  {booking.assignedDriver.name.split(' ').map((n) => n[0]).join('')}
-                </div>
+                {booking.assignedDriver.driverPhotoUrl ? <img src={booking.assignedDriver.driverPhotoUrl} alt={booking.assignedDriver.name} className="w-12 h-12 rounded-full object-cover shrink-0" /> : <div className="w-12 h-12 rounded-full bg-emerald-200 text-emerald-900 font-bold flex items-center justify-center text-base shrink-0">{booking.assignedDriver.name.split(' ').map((n) => n[0]).join('')}</div>}
                 <div>
                   <h3 className="text-base font-bold text-slate-900 leading-tight">
                     {booking.assignedDriver.name}
@@ -222,8 +237,9 @@ export const BookingDetailsPage: React.FC = () => {
               {booking.assignedDriver.badgeNumber && <span>Chauffeur Badge: {booking.assignedDriver.badgeNumber}</span>}
               <span>Direct Phone: {booking.assignedDriver.phone}</span>
             </div>
+            {driverLocation && <a target="_blank" rel="noreferrer" href={`https://www.google.com/maps?q=${driverLocation.latitude},${driverLocation.longitude}`} className="block text-xs font-bold text-emerald-800 underline">View live driver location · updated {new Date(driverLocation.updatedAt).toLocaleTimeString('en-IN')}</a>}
           </div>
-        ) : booking.status === 'pending_driver_assignment' ? (
+        ) : booking.status === 'pending_driver_assignment' || booking.status === 'driver_offered' ? (
           <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 sm:p-5 space-y-2">
             <div className="flex items-center gap-2 text-amber-900 font-bold text-xs uppercase tracking-wider">
               <ShieldCheck className="w-4 h-4 text-amber-600" />
@@ -404,7 +420,7 @@ export const BookingDetailsPage: React.FC = () => {
             <span>24x7 Operations Helpline</span>
           </a>
 
-          {booking.paymentMethod !== 'online' && booking.status !== 'cancelled' && booking.status !== 'completed' && (
+          {booking.paymentMethod !== 'online' && booking.status !== 'cancelled' && booking.status !== 'completed' && booking.status !== 'in_progress' && (
             <button
               type="button"
               onClick={() => setShowCancelModal(true)}
@@ -415,6 +431,8 @@ export const BookingDetailsPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      {booking.status === 'completed' && booking.assignedDriver && <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3"><h2 className="text-lg font-bold">Rate your driver</h2>{booking.reviewRating ? <p className="text-sm">Your rating: {booking.reviewRating} / 5 {booking.reviewText && `· ${booking.reviewText}`}</p> : <><label className="block text-sm">Stars <select value={rating} onChange={(event) => setRating(Number(event.target.value))} className="ml-2 rounded border p-2">{[5,4,3,2,1].map((star) => <option key={star} value={star}>{star} / 5</option>)}</select></label><textarea value={review} onChange={(event) => setReview(event.target.value)} maxLength={1000} placeholder="Share your experience (optional)" className="w-full rounded-xl border border-slate-300 p-3 text-sm" />{reviewError && <p role="alert" className="text-sm text-rose-700">{reviewError}</p>}<button type="button" disabled={reviewBusy} onClick={handleReview} className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-bold disabled:opacity-50">Submit review</button></>}</section>}
 
       {/* Cancel Confirmation Modal */}
       {showCancelModal && (
