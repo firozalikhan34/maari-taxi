@@ -1,3 +1,4 @@
+import { useSiteSettings } from '../../context/useSiteSettings';
 import React, { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Car, UserCheck, Menu, PhoneCall } from 'lucide-react';
@@ -5,6 +6,7 @@ import { useBooking } from '../../context/BookingContext';
 import { CustomerDrawer } from './CustomerDrawer';
 
 export const Header: React.FC = () => {
+  const settings = useSiteSettings();
   const location = useLocation();
   const { userProfile } = useBooking();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -27,7 +29,7 @@ export const Header: React.FC = () => {
             </button>
 
             <Link to="/" className="flex items-center gap-2.5 shrink-0 group">
-              <div className="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black shadow-xs group-hover:bg-amber-400 transition-colors">
+              {settings.logo ? <img src={settings.logo} alt="MaariGadi" className="max-h-10 max-w-40 object-contain" /> : <><div className="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black shadow-xs group-hover:bg-amber-400 transition-colors">
                 <Car className="w-4 h-4 stroke-[2.5]" />
               </div>
               <div className="flex flex-col">
@@ -38,7 +40,8 @@ export const Header: React.FC = () => {
                   Chauffeur Cabs
                 </span>
               </div>
-            </Link>
+            </>}
+</Link>
           </div>
 
           {/* Zone 2: Navigation Links (Desktop) */}
@@ -91,12 +94,12 @@ export const Header: React.FC = () => {
           {/* Zone 3: Quick Action & Support */}
           <div className="flex items-center gap-2 shrink-0">
             <a
-              href="tel:18002094234"
+              href={"tel:"+settings.phone.replace(/[^+0-9]/g, "")}
               className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 border border-slate-800 rounded-lg transition-colors"
               title="24x7 Customer Helpline"
             >
               <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
-              <span className="text-amber-400 font-bold">1800-209-4234</span>
+              <span className="text-amber-400 font-bold">{settings.phone}</span>
             </a>
 
             {/* Primary Action Button */}
