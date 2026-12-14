@@ -598,35 +598,57 @@ try {
             json_response(['error' => 'All required driver registration fields and a 6+ character password must be provided.'], 400);
         }
 
-        $chk = $pdo->prepare('SELECT id FROM drivers WHERE mobile = ?');
+        $chk = $pdo->prepare('SELECT id, password_hash, approval_status FROM drivers WHERE mobile = ?');
         $chk->execute([$mobile]);
-        if ($chk->fetch()) {
+        $existing = $chk->fetch();
+        $retryIncomplete = $existing
+            && in_array($existing['approval_status'], ['pending', 'declined'], true)
+            && password_verify($password, (string)$existing['password_hash'])
+            && !has_required_documents((string)$existing['id']);
+        if ($existing && !$retryIncomplete) {
             json_response(['error' => 'A driver application with this mobile number already exists.'], 409);
         }
 
         $now = gmdate('c');
-        $id = 'DRV-APP-' . gmdate('Y') . '-' . bin2hex(random_bytes(8));
+        $id = $retryIncomplete ? (string)$existing['id'] : 'DRV-APP-' . gmdate('Y') . '-' . bin2hex(random_bytes(8));
         $hash = password_hash($password, PASSWORD_DEFAULT);
 
-        $stmt = $pdo->prepare("
-            INSERT INTO drivers (
-                id, full_name, mobile, email, password_hash, dl_number, vehicle_category,
-                vehicle_reg_number, city, address, experience_years, rating, badge_number,
-                documents_json, approval_status, status_note, is_available, applied_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, 'pending', ?, 0, ?, ?)
-        ");
-        $stmt->execute([
-            $id, $fullName, $mobile, $email, $hash, $dlNumber, $vehicleCategory,
-            $vehicleRegNumber, $city, $address, $exp, json_encode($docs),
-            'Submitted online. Awaiting MaariGadi Admin verification.', $now, $now,
-        ]);
+        $pdo->beginTransaction();
+        try {
+            if ($retryIncomplete) {
+                $pdo->prepare("UPDATE drivers SET full_name = ?, email = ?, password_hash = ?, dl_number = ?, vehicle_category = ?, vehicle_reg_number = ?, city = ?, address = ?, experience_years = ?, documents_json = ?, approval_status = 'pending', status_note = ?, is_available = 0, updated_at = ? WHERE id = ?")
+                    ->execute([$fullName, $email, $hash, $dlNumber, $vehicleCategory, $vehicleRegNumber, $city, $address, $exp, json_encode($docs), 'Documents resubmitted. Awaiting MaariGadi Admin verification.', $now, $id]);
+            } else {
+                $stmt = $pdo->prepare("
+                    INSERT INTO drivers (
+                        id, full_name, mobile, email, password_hash, dl_number, vehicle_category,
+                        vehicle_reg_number, city, address, experience_years, rating, badge_number,
+                        documents_json, approval_status, status_note, is_available, applied_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, 'pending', ?, 0, ?, ?)
+                ");
+                $stmt->execute([
+                    $id, $fullName, $mobile, $email, $hash, $dlNumber, $vehicleCategory,
+                    $vehicleRegNumber, $city, $address, $exp, json_encode($docs),
+                    'Submitted online. Awaiting MaariGadi Admin verification.', $now, $now,
+                ]);
+            }
 
-        $saveDoc = $pdo->prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?)');
-        foreach ($documents as $kind => $doc) $saveDoc->execute([$id, $kind, $doc['mime'], $doc['bytes'], $now]);
+            $saveDoc = $pdo->prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE mime = VALUES(mime), content = VALUES(content), uploaded_at = VALUES(uploaded_at)');
+            foreach ($documents as $kind => $doc) $saveDoc->execute([$id, $kind, $doc['mime'], $doc['bytes'], $now]);
 
-        $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
-        $sel->execute([$id]);
-        json_response(['driver' => map_driver($sel->fetch())], 201);
+            $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
+            $sel->execute([$id]);
+            $driver = map_driver($sel->fetch());
+            $pdo->commit();
+            json_response(['driver' => $driver], $retryIncomplete ? 200 : 201);
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            if ($e instanceof PDOException && (string)$e->getCode() === '23000') {
+                $chk->execute([$mobile]);
+                if ($chk->fetch()) json_response(['error' => 'A driver application with this mobile number already exists.'], 409);
+            }
+            throw $e;
+        }
     }
 
     if ($method === 'POST' && $path === '/drivers/login') {
@@ -1177,27 +1199,35 @@ try {
             $approvalStatus = in_array($body['approvalStatus'] ?? '', ['pending', 'declined'], true)
                 ? (string)$body['approvalStatus'] : 'pending';
             $now = gmdate('c');
-            $pdo->prepare("
-                INSERT INTO drivers (
-                    id, full_name, mobile, email, password_hash, dl_number, vehicle_category,
-                    vehicle_reg_number, city, address, experience_years, rating, badge_number,
-                    documents_json, approval_status, status_note, is_available, applied_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
-            ")->execute([
-                $id, $fullName, $mobile, trim((string)($body['email'] ?? '')), password_hash($password, PASSWORD_DEFAULT),
-                $dlNumber, strtolower(trim((string)($body['vehicleCategory'] ?? 'sedan'))), $vehicleRegNumber,
-                $city, trim((string)($body['address'] ?? "{$city} Fleet Hub")),
-                max(0, min(60, (int)($body['experienceYears'] ?? 2))),
-                trim((string)($body['badgeNumber'] ?? 'CH-' . strtoupper(substr($city, 0, 2)) . '-' . random_int(1000, 9999))),
-                json_encode($body['documentsUploaded'] ?? ['profilePhoto' => false, 'drivingLicence' => false, 'vehicleRc' => false, 'insurance' => false]),
-                $approvalStatus,
-                (string)($body['statusNote'] ?? 'Created by Admin.'),
-                $approvalStatus === 'approved' ? 1 : 0,
-                $now, $now,
-            ]);
-            $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
-            $sel->execute([$id]);
-            json_response(['driver' => map_driver($sel->fetch())], 201);
+            $pdo->beginTransaction();
+            try {
+                $pdo->prepare("
+                    INSERT INTO drivers (
+                        id, full_name, mobile, email, password_hash, dl_number, vehicle_category,
+                        vehicle_reg_number, city, address, experience_years, rating, badge_number,
+                        documents_json, approval_status, status_note, is_available, applied_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                ")->execute([
+                    $id, $fullName, $mobile, trim((string)($body['email'] ?? '')), password_hash($password, PASSWORD_DEFAULT),
+                    $dlNumber, strtolower(trim((string)($body['vehicleCategory'] ?? 'sedan'))), $vehicleRegNumber,
+                    $city, trim((string)($body['address'] ?? "{$city} Fleet Hub")),
+                    max(0, min(60, (int)($body['experienceYears'] ?? 2))),
+                    trim((string)($body['badgeNumber'] ?? 'CH-' . strtoupper(substr($city, 0, 2)) . '-' . random_int(1000, 9999))),
+                    json_encode($body['documentsUploaded'] ?? ['profilePhoto' => false, 'drivingLicence' => false, 'vehicleRc' => false, 'insurance' => false]),
+                    $approvalStatus,
+                    (string)($body['statusNote'] ?? 'Created by Admin.'),
+                    $approvalStatus === 'approved' ? 1 : 0,
+                    $now, $now,
+                ]);
+                $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
+                $sel->execute([$id]);
+                $driver = map_driver($sel->fetch());
+                $pdo->commit();
+                json_response(['driver' => $driver], 201);
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                throw $e;
+            }
         }
 
         if ($method === 'PATCH' && preg_match('#^/admin/drivers/([^/]+)/status$#', $path, $m)) {

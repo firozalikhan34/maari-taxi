@@ -69,17 +69,25 @@ export const AdminDriversPage: React.FC = () => {
     if (!token) return;
     setLoading(true);
     try {
-      const [drvRes, cityRes, vtRes] = await Promise.all([
+      const [drvRes, cityRes, vtRes] = await Promise.allSettled([
         adminApi.getDrivers(token, { status: statusFilter, q: search }),
         adminApi.getCities(token),
         adminApi.getVehicleTypes(token),
       ]);
-      setDrivers(drvRes.drivers);
-      setCities(cityRes.cities);
-      setVehicleTypes(vtRes.vehicleTypes);
+      const results = [drvRes, cityRes, vtRes];
+      if (results.some((result) => result.status === 'rejected' && result.reason instanceof AdminAuthError)) {
+        logout();
+        return;
+      }
+      setDrivers(drvRes.status === 'fulfilled' ? drvRes.value.drivers : []);
+      if (cityRes.status === 'fulfilled') setCities(cityRes.value.cities);
+      if (vtRes.status === 'fulfilled') setVehicleTypes(vtRes.value.vehicleTypes);
+      const failures = results.flatMap((result, index) => result.status === 'rejected'
+        ? [`${['Drivers', 'Cities', 'Vehicle types'][index]}: ${result.reason instanceof Error ? result.reason.message : 'Load failed'}`]
+        : []);
+      setMessage(failures.length ? { type: 'err', text: failures.join(' ') } : null);
     } catch (err) {
-      if (err instanceof AdminAuthError) logout();
-      else setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Load failed' });
+      setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Load failed' });
     } finally {
       setLoading(false);
     }
