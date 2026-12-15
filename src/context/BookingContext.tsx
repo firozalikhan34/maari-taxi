@@ -27,6 +27,9 @@ interface DriverSignupInput {
   address: string;
   experienceYears: number;
   documents: DriverDocumentUploads;
+  otpRequestId?: string;
+  otpCode?: string;
+  whatsappOptIn?: boolean;
 }
 
 interface BookingContextType {
@@ -47,7 +50,7 @@ interface BookingContextType {
   getBookingById: (id: string) => BookingRecord | undefined;
   userProfile: UserProfile;
   updateUserProfile: (updates: Partial<UserProfile>) => Promise<void>;
-  loginUser: (phone: string, name?: string) => Promise<void>;
+  loginUser: (phone: string, name?: string, otp?: { otpRequestId: string; otpCode: string }, whatsappOptIn?: boolean) => Promise<void>;
   logoutUser: () => void;
   submitDriverApplication: (appData: DriverSignupInput) => Promise<DriverRecord>;
   isMobilePreviewActive: boolean;
@@ -109,6 +112,23 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return DEFAULT_PROFILE;
     }
   });
+
+  useEffect(() => {
+    if (!userProfile.isLoggedIn) return;
+    let active = true;
+    publicApi.getAuthConfig().then(({ otpRequired }) => {
+      if (!active || !otpRequired) return;
+      try {
+        const token = localStorage.getItem('maarigadi_v2_customer_token') || '';
+        const payload = JSON.parse(atob(token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
+        if (payload.role === 'customer' && payload.otpVerified === true && payload.exp > Date.now() && payload.phone === userProfile.phone) return;
+      } catch { /* A missing or old session needs a fresh OTP. */ }
+      localStorage.removeItem('maarigadi_v2_customer_token');
+      setUserProfile(DEFAULT_PROFILE);
+      setBookings([]);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [userProfile.isLoggedIn, userProfile.phone]);
 
   const refreshBookings = useCallback(async () => {
     if (!userProfile.phone) return;
@@ -303,7 +323,7 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const updateUserProfile = async (updates: Partial<UserProfile>) => {
     const next = { ...userProfile, ...updates };
-    const response = await publicApi.loginCustomer({ phone: next.phone, name: next.name, email: next.email, city: next.city });
+    const response = await publicApi.updateCustomerProfile({ name: next.name, email: next.email, city: next.city });
     setUserProfile({
       name: response.customer.name,
       phone: response.customer.phone,
@@ -313,11 +333,14 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   };
 
-  const loginUser = async (phone: string, name: string = ''): Promise<void> => {
+  const loginUser = async (phone: string, name: string = '', otp?: { otpRequestId: string; otpCode: string }, whatsappOptIn = false): Promise<void> => {
       const res = await publicApi.loginCustomer({
         phone,
         name,
+        ...otp,
+        whatsappOptIn,
       });
+      localStorage.setItem('maarigadi_v2_customer_token', res.customerToken);
       const updatedProfile: UserProfile = {
         name: res.customer.name,
         phone: res.customer.phone,
@@ -336,6 +359,7 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   };
 
   const logoutUser = () => {
+    localStorage.removeItem('maarigadi_v2_customer_token');
     setUserProfile(DEFAULT_PROFILE);
     setBookings([]);
     setDraft((prev) => ({ ...prev, customerName: '', customerPhone: '', customerEmail: '' }));
@@ -354,6 +378,9 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       address: appData.address,
       experienceYears: appData.experienceYears,
       documents: appData.documents,
+      otpRequestId: appData.otpRequestId,
+      otpCode: appData.otpCode,
+      whatsappOptIn: appData.whatsappOptIn,
     });
 
     return res.driver;

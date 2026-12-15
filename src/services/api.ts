@@ -17,12 +17,13 @@ import {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
 async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+  if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const customerToken = localStorage.getItem('maarigadi_v2_customer_token');
+  if (customerToken && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${customerToken}`);
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {}),
-    },
     ...options,
+    headers,
   });
 
   const data = await res.json().catch(() => ({}));
@@ -39,6 +40,9 @@ async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const publicApi = {
+  getAuthConfig: () => requestJson<{ otpRequired: boolean }>('/auth/config'),
+  requestOtp: (payload: { phone: string; purpose: 'customer_login' | 'driver_login' | 'driver_register'; password?: string }) =>
+    requestJson<{ requestId: string; expiresInSeconds: number }>('/auth/otp/request', { method: 'POST', body: JSON.stringify(payload) }),
   getCities: () => requestJson<{ cities: CityItem[] }>('/cities'),
   getVehicleTypes: () => requestJson<{ vehicleTypes: Vehicle[] }>('/vehicle-types'),
   getVehicles: () => requestJson<{ vehicles: FleetVehicle[] }>('/vehicles'),
@@ -91,13 +95,16 @@ export const publicApi = {
   reviewBooking: (id: string, phone: string, rating: number, review: string) => requestJson<{ booking: BookingRecord }>(`/bookings/${encodeURIComponent(id)}/review`, { method: 'POST', body: JSON.stringify({ phone, rating, review }) }),
   getDriverLocation: (id: string, phone: string) => requestJson<{ location: { latitude: number; longitude: number; updatedAt: string } | null }>(`/bookings/${encodeURIComponent(id)}/driver-location?phone=${encodeURIComponent(phone)}`),
 
-  loginCustomer: (payload: { phone: string; name?: string; email?: string; city?: string }) =>
+  loginCustomer: (payload: { phone: string; name?: string; email?: string; city?: string; otpRequestId?: string; otpCode?: string; whatsappOptIn?: boolean }) =>
     requestJson<{
       customer: { id: string; name: string; phone: string; email: string; city: string };
+      customerToken: string;
     }>('/customers/login', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateCustomerProfile: (payload: { name: string; email: string; city: string }) =>
+    requestJson<{ customer: { id: string; name: string; phone: string; email: string; city: string } }>('/customers/profile', { method: 'PUT', body: JSON.stringify(payload) }),
 
   registerDriver: (payload: {
     fullName: string;
@@ -111,13 +118,16 @@ export const publicApi = {
     address: string;
     experienceYears: number;
     documents: DriverDocumentUploads;
+    otpRequestId?: string;
+    otpCode?: string;
+    whatsappOptIn?: boolean;
   }) =>
     requestJson<{ driver: DriverRecord }>('/drivers/register', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  loginDriver: (payload: { mobile: string; password: string }) =>
+  loginDriver: (payload: { mobile: string; password: string; otpRequestId?: string; otpCode?: string; whatsappOptIn?: boolean }) =>
     requestJson<{ driver: DriverRecord; driverToken: string }>('/drivers/login', {
       method: 'POST',
       body: JSON.stringify(payload),

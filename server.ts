@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
+import { sendWhatsAppTemplate, whatsappConfigured, whatsappFareSummary, whatsappOtpEnabled, whatsappTemplateName } from './whatsapp';
 
 dotenv.config();
 
@@ -147,6 +148,7 @@ interface DriverTokenPayload {
   mobile: string;
   name: string;
   role: 'driver';
+  otpVerified?: boolean;
   exp: number;
 }
 
@@ -154,6 +156,7 @@ function signDriverToken(payload: Omit<DriverTokenPayload, 'exp' | 'role'>): str
   const full: DriverTokenPayload = {
     ...payload,
     role: 'driver',
+    otpVerified: whatsappOtpEnabled(),
     exp: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
   };
   const encoded = Buffer.from(JSON.stringify(full)).toString('base64url');
@@ -173,7 +176,7 @@ function verifyDriverToken(token: string): DriverTokenPayload | null {
   }
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as DriverTokenPayload;
-    if (payload.role !== 'driver' || !payload.exp || payload.exp < Date.now()) {
+    if (payload.role !== 'driver' || !payload.exp || payload.exp < Date.now() || (whatsappOtpEnabled() && !payload.otpVerified)) {
       return null;
     }
     return payload;
@@ -201,6 +204,28 @@ function requireDriver(req: DriverAuthedRequest, res: Response, next: NextFuncti
   }
   req.driverAuth = verified;
   next();
+}
+
+interface CustomerTokenPayload { sub: string; phone: string; role: 'customer'; otpVerified: boolean; exp: number }
+
+function signCustomerToken(sub: string, phone: string): string {
+  const encoded = Buffer.from(JSON.stringify({ sub, phone, role: 'customer', otpVerified: whatsappOtpEnabled(), exp: Date.now() + 7 * 24 * 60 * 60 * 1000 })).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function requireCustomer(req: Request, res: Response, next: NextFunction): void {
+  const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7).trim() : '';
+  const [encoded, sig] = token.split('.');
+  if (!encoded || !sig) return void res.status(401).json({ error: 'Customer verification required. Please sign in again.' });
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
+  if (!timingSafeStringMatch(sig, expected)) return void res.status(401).json({ error: 'Customer verification required. Please sign in again.' });
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as CustomerTokenPayload;
+    if (payload.role !== 'customer' || payload.exp < Date.now() || (whatsappOtpEnabled() && !payload.otpVerified)) throw new Error('Expired');
+    (req as Request & { customerAuth?: CustomerTokenPayload }).customerAuth = payload;
+    next();
+  } catch { res.status(401).json({ error: 'Customer verification required. Please sign in again.' }); }
 }
 
 function cityMatchesNearby(driverCity: string, pickupCity: string): boolean {
@@ -312,6 +337,25 @@ function initDatabase(): void {
       city TEXT DEFAULT '',
       created_at TEXT NOT NULL,
       last_active_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS otp_requests (
+      id TEXT PRIMARY KEY,
+      phone TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      consumed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_otp_phone_created ON otp_requests(phone, created_at);
+
+    CREATE TABLE IF NOT EXISTS whatsapp_consents (
+      recipient_type TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      opted_in_at TEXT NOT NULL,
+      PRIMARY KEY (recipient_type, phone)
     );
 
     CREATE TABLE IF NOT EXISTS bookings (
@@ -749,6 +793,52 @@ function recordCapturedPayment(orderId: string, paymentId: string, amount: numbe
 
 const paymentOrderLocks = new Set<string>();
 
+function consumeWhatsAppOtp(id: string, phone: string, purpose: string, code: string): boolean {
+  if (!/^[a-f0-9]{32}$/.test(id) || !/^\d{6}$/.test(code)) return false;
+  const row = db.prepare('SELECT * FROM otp_requests WHERE id = ? AND phone = ? AND purpose = ?').get(id, phone, purpose) as Record<string, unknown> | undefined;
+  const now = Math.floor(Date.now() / 1000);
+  if (!row || row.consumed_at !== null || Number(row.expires_at) < now || Number(row.attempts) >= 5) return false;
+  const expected = crypto.createHmac('sha256', `${SESSION_SECRET}:${id}`).update(code).digest('hex');
+  if (!crypto.timingSafeEqual(Buffer.from(String(row.code_hash)), Buffer.from(expected))) {
+    db.prepare('UPDATE otp_requests SET attempts = attempts + 1 WHERE id = ?').run(id);
+    return false;
+  }
+  return db.prepare('UPDATE otp_requests SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL AND attempts < 5 AND expires_at >= ?').run(now, id, now).changes === 1;
+}
+
+function setWhatsAppConsent(type: 'customer' | 'driver', phone: string, optedIn: boolean): void {
+  if (!whatsappConfigured()) return;
+  const digits = phone.replace(/\D/g, '');
+  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  if (!/^[1-9]\d{9,14}$/.test(normalized)) return;
+  if (optedIn) db.prepare('INSERT INTO whatsapp_consents (recipient_type, phone, opted_in_at) VALUES (?, ?, ?) ON CONFLICT(recipient_type, phone) DO UPDATE SET opted_in_at = excluded.opted_in_at').run(type, normalized, new Date().toISOString());
+  else db.prepare('DELETE FROM whatsapp_consents WHERE recipient_type = ? AND phone = ?').run(type, normalized);
+}
+
+function hasWhatsAppConsent(type: 'customer' | 'driver', phone: string): boolean {
+  if (!whatsappConfigured()) return false;
+  const digits = phone.replace(/\D/g, '');
+  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  return Boolean(db.prepare('SELECT 1 FROM whatsapp_consents WHERE recipient_type = ? AND phone = ?').get(type, normalized));
+}
+
+function notifyWhatsAppRide(row: Record<string, unknown>, event: 'ride_confirmed' | 'ride_completed'): void {
+  if (!whatsappConfigured() || !whatsappTemplateName(event)) return;
+  const fare = JSON.parse(String(row.fare_breakdown_json || '{}')) as Record<string, unknown>;
+  const route = `${String(row.pickup_city)} to ${String(row.destination_city || 'Local')}`;
+  const driver = row.assigned_driver_id
+    ? db.prepare('SELECT full_name, mobile FROM drivers WHERE id = ?').get(String(row.assigned_driver_id)) as { full_name: string; mobile: string } | undefined
+    : undefined;
+  const recipients: Array<{ type: 'customer' | 'driver'; phone: string; name: string }> = [{ type: 'customer', phone: String(row.customer_phone), name: String(row.customer_name) }, ...(driver ? [{ type: 'driver' as const, phone: driver.mobile, name: driver.full_name }] : [])];
+  for (const recipient of recipients) {
+    if (!hasWhatsAppConsent(recipient.type, recipient.phone)) continue;
+    const values = event === 'ride_confirmed'
+      ? [recipient.name, String(row.id), route, `${String(row.pickup_date)} ${String(row.pickup_time)}`, `Rs ${Number(fare.totalFare || 0).toLocaleString('en-IN')}`]
+      : [recipient.name, String(row.id), `Rs ${Number(fare.totalFare || 0).toLocaleString('en-IN')}`, whatsappFareSummary(fare)];
+    void sendWhatsAppTemplate(recipient.phone, event, values).catch((error) => console.error(`WhatsApp ${event} failed:`, error));
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Express App & API Routes
 // ---------------------------------------------------------------------------
@@ -758,6 +848,47 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, engine: 'node-sqlite', timestamp: new Date().toISOString() });
+  });
+
+  app.get('/api/auth/config', (_req, res) => res.json({ otpRequired: whatsappOtpEnabled() }));
+
+  app.post('/api/auth/otp/request', async (req, res) => {
+    if (!whatsappOtpEnabled() || !whatsappConfigured() || !whatsappTemplateName('otp')) return void res.status(503).json({ error: 'WhatsApp OTP is not configured.' });
+    const phone = clean10Digits(String(req.body?.phone || ''));
+    const purpose = String(req.body?.purpose || '');
+    if (phone.length !== 10 || !['customer_login', 'driver_login', 'driver_register'].includes(purpose)) return void res.status(400).json({ error: 'Valid phone and OTP purpose are required.' });
+    if (purpose === 'driver_login') {
+      const driver = db.prepare('SELECT password_hash, approval_status FROM drivers WHERE mobile = ?').get(phone) as { password_hash: string; approval_status: string } | undefined;
+      if (!driver || !verifyPassword(String(req.body?.password || ''), driver.password_hash)) return void res.status(401).json({ error: 'Invalid mobile number or password.' });
+      if (driver.approval_status === 'blocked') return void res.status(403).json({ error: 'Driver account is blocked.' });
+    }
+    const now = Math.floor(Date.now() / 1000);
+    const count = db.prepare('SELECT COUNT(*) AS total FROM otp_requests WHERE phone = ? AND created_at > ?').get(phone, now - 3600) as { total: number };
+    if (count.total >= 5) return void res.status(429).json({ error: 'Too many OTP requests. Try again in one hour.' });
+    const last = db.prepare('SELECT created_at FROM otp_requests WHERE phone = ? ORDER BY created_at DESC LIMIT 1').get(phone) as { created_at: number } | undefined;
+    if (last && now - last.created_at < 60) return void res.status(429).json({ error: 'Please wait 60 seconds before requesting another OTP.' });
+    const id = crypto.randomBytes(16).toString('hex');
+    const code = String(crypto.randomInt(100000, 1000000));
+    const hash = crypto.createHmac('sha256', `${SESSION_SECRET}:${id}`).update(code).digest('hex');
+    db.prepare('INSERT INTO otp_requests (id, phone, purpose, code_hash, created_at, expires_at, attempts, consumed_at) VALUES (?, ?, ?, ?, ?, ?, 0, NULL)').run(id, phone, purpose, hash, now, now + 300);
+    try {
+      await sendWhatsAppTemplate(phone, 'otp', [code]);
+      res.json({ requestId: id, expiresInSeconds: 300 });
+    } catch (error) {
+      db.prepare('DELETE FROM otp_requests WHERE id = ?').run(id);
+      console.error('WhatsApp OTP send failed:', error);
+      res.status(503).json({ error: 'Could not send WhatsApp OTP. Check the configured Meta template and try again.' });
+    }
+  });
+
+  app.use('/api/bookings', (req, res, next) => {
+    if (!whatsappOtpEnabled()) return next();
+    requireCustomer(req, res, () => {
+      const auth = (req as Request & { customerAuth: CustomerTokenPayload }).customerAuth;
+      const phone = req.method === 'GET' ? String(req.query.phone || '') : String(req.body?.phone || req.body?.customerPhone || '');
+      if (normalizePhone(phone) !== normalizePhone(auth.phone)) return void res.status(403).json({ error: 'Booking contact does not match your verified number.' });
+      next();
+    });
   });
 
   app.get('/api/payments/config', (_req, res) => {
@@ -1132,6 +1263,9 @@ async function startServer() {
         res.status(409).json({ error: 'A driver application with this mobile number already exists.' });
         return;
       }
+      if (whatsappOtpEnabled() && !consumeWhatsAppOtp(String(body.otpRequestId || ''), mobileDigits, 'driver_register', String(body.otpCode || ''))) {
+        return void res.status(401).json({ error: 'Invalid or expired WhatsApp OTP. Request a new code.' });
+      }
 
       const now = new Date().toISOString();
       const year = new Date().getFullYear();
@@ -1168,6 +1302,7 @@ async function startServer() {
       for (const doc of documents) saveDocument.run(id, doc.kind, doc.mime, doc.bytes, now);
 
       const created = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>;
+      if (whatsappOtpEnabled()) setWhatsAppConsent('driver', mobileDigits, Boolean(body.whatsappOptIn));
       res.status(201).json({ driver: mapDriverRow(created) });
     } catch (err) {
       const badInput = err instanceof Error && /document|file type|450 KB/i.test(err.message);
@@ -1200,6 +1335,10 @@ async function startServer() {
       return;
     }
     if (row.approval_status === 'blocked') return void res.status(403).json({ error: 'Driver account is blocked. Contact support.' });
+    if (whatsappOtpEnabled() && !consumeWhatsAppOtp(String(body.otpRequestId || ''), mobileDigits, 'driver_login', String(body.otpCode || ''))) {
+      return void res.status(401).json({ error: 'Invalid or expired WhatsApp OTP. Request a new code.' });
+    }
+    if (whatsappOtpEnabled()) setWhatsAppConsent('driver', mobileDigits, Boolean(body.whatsappOptIn));
 
     const driver = mapDriverRow(row);
     const driverToken = signDriverToken({
@@ -1333,7 +1472,9 @@ async function startServer() {
     if (existingBk.status === 'driver_offered' && existingBk.assigned_driver_id === driverId) {
       const updated = db.prepare("UPDATE bookings SET status = 'driver_assigned', status_note = 'Direct ride offer accepted by driver.' WHERE id = ? AND status = 'driver_offered' AND assigned_driver_id = ?").run(bookingId, driverId);
       if (updated.changes !== 1) return void res.status(409).json({ error: 'Ride offer is no longer available.' });
-      return void res.json({ booking: mapBookingRow(db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>) });
+      const confirmed = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
+      notifyWhatsAppRide(confirmed, 'ride_confirmed');
+      return void res.json({ booking: mapBookingRow(confirmed) });
     }
 
     if (!cityMatchesNearby(String(drv.city || ''), String(existingBk.pickup_city || ''))) {
@@ -1389,6 +1530,7 @@ async function startServer() {
     }
 
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
+    notifyWhatsAppRide(updated, 'ride_confirmed');
     res.json({ booking: mapBookingRow(updated) });
   });
 
@@ -1424,6 +1566,7 @@ async function startServer() {
     }
 
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
+    if (status === 'completed') notifyWhatsAppRide(updated, 'ride_completed');
     res.json({ booking: mapBookingRow(updated) });
   });
 
@@ -1457,6 +1600,9 @@ async function startServer() {
       res.status(400).json({ error: 'Name and valid 10-digit mobile number are required.' });
       return;
     }
+    if (whatsappOtpEnabled() && !consumeWhatsAppOtp(String(body.otpRequestId || ''), digits, 'customer_login', String(body.otpCode || ''))) {
+      return void res.status(401).json({ error: 'Invalid or expired WhatsApp OTP. Request a new code.' });
+    }
 
     const formattedPhone = normalizePhone(digits);
     const now = new Date().toISOString();
@@ -1472,6 +1618,7 @@ async function startServer() {
     }
 
     const saved = db.prepare('SELECT * FROM customers WHERE phone = ?').get(formattedPhone) as Record<string, unknown>;
+    if (whatsappOtpEnabled()) setWhatsAppConsent('customer', formattedPhone, Boolean(body.whatsappOptIn));
     res.json({
       customer: {
         id: String(saved.id),
@@ -1480,7 +1627,20 @@ async function startServer() {
         email: String(saved.email || ''),
         city: String(saved.city || ''),
       },
+      customerToken: signCustomerToken(String(saved.id), String(saved.phone)),
     });
+  });
+
+  app.put('/api/customers/profile', requireCustomer, (req, res) => {
+    const auth = (req as Request & { customerAuth: CustomerTokenPayload }).customerAuth;
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim();
+    const city = String(req.body?.city || '').trim();
+    if (!name || name.length > 150 || email.length > 191 || city.length > 120) return void res.status(400).json({ error: 'Enter valid profile details.' });
+    db.prepare('UPDATE customers SET name = ?, email = ?, city = ?, last_active_at = ? WHERE id = ? AND phone = ?').run(name, email, city, new Date().toISOString(), auth.sub, auth.phone);
+    const saved = db.prepare('SELECT * FROM customers WHERE id = ? AND phone = ?').get(auth.sub, auth.phone) as Record<string, unknown> | undefined;
+    if (!saved) return void res.status(404).json({ error: 'Customer not found.' });
+    res.json({ customer: { id: String(saved.id), name: String(saved.name), phone: String(saved.phone), email: String(saved.email || ''), city: String(saved.city || '') } });
   });
 
   // Customer bookings are scoped to the supplied contact number.
@@ -2016,6 +2176,29 @@ async function startServer() {
   });
 
   // 1 & 2. DRIVERS CRUD + APPROVE / DECLINE
+  app.get('/api/admin/whatsapp/config', requireAdmin, (_req, res) => res.json({
+    configured: whatsappConfigured(), otpRequired: whatsappOtpEnabled(), templates: {
+      otp: Boolean(whatsappTemplateName('otp')),
+      rideConfirmed: Boolean(whatsappTemplateName('ride_confirmed')),
+      rideCompleted: Boolean(whatsappTemplateName('ride_completed')),
+      adminMessage: Boolean(whatsappTemplateName('admin_message')),
+    },
+  }));
+
+  app.post('/api/admin/whatsapp/messages', requireAdmin, async (req, res) => {
+    const recipientType = String(req.body?.recipientType || '');
+    const id = String(req.body?.recipientId || '');
+    const message = String(req.body?.message || '').trim();
+    if (!['driver', 'customer'].includes(recipientType) || !id || !message || Buffer.byteLength(message) > 2000) return void res.status(400).json({ error: 'Choose one driver or customer and enter a message up to 500 characters.' });
+    const recipient = recipientType === 'driver'
+      ? db.prepare('SELECT full_name AS name, mobile AS phone FROM drivers WHERE id = ?').get(id) as { name: string; phone: string } | undefined
+      : db.prepare('SELECT name, phone FROM customers WHERE id = ?').get(id) as { name: string; phone: string } | undefined;
+    if (!recipient) return void res.status(404).json({ error: 'Recipient not found.' });
+    if (!hasWhatsAppConsent(recipientType as 'driver' | 'customer', recipient.phone)) return void res.status(409).json({ error: 'Recipient has not opted in to WhatsApp updates.' });
+    try { res.json(await sendWhatsAppTemplate(recipient.phone, 'admin_message', [recipient.name, message])); }
+    catch (error) { console.error('Admin WhatsApp send failed:', error); res.status(503).json({ error: 'Meta did not accept the message. Check WhatsApp setup and template approval.' }); }
+  });
+
   app.get('/api/admin/drivers', requireAdmin, (req, res) => {
     const statusFilter = String(req.query.status || '').trim();
     const q = String(req.query.q || '').trim().toLowerCase();
@@ -2910,6 +3093,7 @@ async function startServer() {
     }
 
     const updated = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown>;
+    if (status === 'completed' && bk.status !== 'completed') notifyWhatsAppRide(updated, 'ride_completed');
     res.json({ booking: mapBookingRow(updated) });
   });
 

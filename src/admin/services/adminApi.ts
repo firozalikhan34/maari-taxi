@@ -48,6 +48,7 @@ export interface PaymentSummary {
   driverPayable: number; driverPaid: number;
 }
 export interface CouponRecord { code: string; discountType: 'fixed' | 'percent'; discountValue: number; maxDiscount: number; expiresAt: string; isActive: boolean; }
+export interface WhatsAppConfig { configured: boolean; otpRequired: boolean; templates: { otp: boolean; rideConfirmed: boolean; rideCompleted: boolean; adminMessage: boolean } }
 
 export class AdminAuthError extends Error {
   status: number;
@@ -86,6 +87,9 @@ async function adminRequest<T>(
 }
 
 export const adminApi = {
+  getWhatsAppConfig: (token: string) => adminRequest<WhatsAppConfig>('/admin/whatsapp/config', token),
+  sendWhatsAppMessage: (token: string, payload: { recipientType: 'driver' | 'customer'; recipientId: string; message: string }) =>
+    adminRequest<{ messageId: string; status: 'accepted_by_meta' }>('/admin/whatsapp/messages', token, { method: 'POST', body: JSON.stringify(payload) }),
   getStatus: () => adminRequest<AdminStatusResponse>('/admin/status', null),
 
   bootstrap: (payload: { name: string; email: string; password: string }) =>

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/payment.php';
+require_once __DIR__ . '/whatsapp.php';
 
 send_cors_headers();
 
@@ -269,6 +270,11 @@ function map_booking(array $r): array {
 }
 
 try {
+    if (whatsapp_otp_enabled() && ($path === '/bookings' || preg_match('#^/bookings/[^/]+/(driver-location|review|payment/order|payment/verify|payment/status|cancel)$#', $path))) {
+        $customerAuth = require_customer();
+        $bodyPhone = $method === 'GET' ? (string)($_GET['phone'] ?? '') : (string)(read_json_body()['phone'] ?? read_json_body()['customerPhone'] ?? '');
+        if (normalize_phone($bodyPhone) !== normalize_phone((string)($customerAuth['phone'] ?? ''))) json_response(['error' => 'Booking contact does not match your verified number.'], 403);
+    }
 
     // Payment credentials are encrypted at rest using the server session secret.
     $pdo->exec("CREATE TABLE IF NOT EXISTS payment_settings (id INT PRIMARY KEY, key_id VARCHAR(100) NOT NULL, secret TEXT NOT NULL, webhook TEXT NOT NULL, enabled TINYINT NOT NULL)");
@@ -340,6 +346,29 @@ try {
         json_response($pdo->query('SELECT logo,phone,whatsapp FROM site_settings WHERE id=1')->fetch() ?: ['logo'=>'','phone'=>'1800-209-4234','whatsapp'=>'+91 98200 44234']);
     }
     // Health
+    if ($method === 'GET' && $path === '/auth/config') {
+        json_response(['otpRequired' => whatsapp_otp_enabled()]);
+    }
+
+    if ($method === 'POST' && $path === '/auth/otp/request') {
+        if (!whatsapp_otp_enabled()) json_response(['error' => 'WhatsApp OTP is not enabled.'], 503);
+        $body = read_json_body();
+        $phone = clean_10_digits((string)($body['phone'] ?? ''));
+        $purpose = (string)($body['purpose'] ?? '');
+        if (strlen($phone) !== 10 || !in_array($purpose, ['customer_login', 'driver_login', 'driver_register'], true)) json_response(['error' => 'Valid phone and OTP purpose are required.'], 400);
+        if ($purpose === 'driver_login') {
+            $stmt = $pdo->prepare('SELECT password_hash, approval_status FROM drivers WHERE mobile = ?');
+            $stmt->execute([$phone]);
+            $driver = $stmt->fetch();
+            if (!$driver || !password_verify((string)($body['password'] ?? ''), (string)$driver['password_hash'])) json_response(['error' => 'Invalid mobile number or password.'], 401);
+            if ($driver['approval_status'] === 'blocked') json_response(['error' => 'Driver account is blocked.'], 403);
+        }
+        try { $requestId = whatsapp_otp_request($pdo, $phone, $purpose); }
+        catch (DomainException $e) { json_response(['error' => $e->getMessage()], 429); }
+        catch (Throwable $e) { error_log('MaariGadi WhatsApp OTP error: ' . $e->getMessage()); json_response(['error' => 'Could not send WhatsApp OTP. Check the configured Meta template and try again.'], 503); }
+        json_response(['requestId' => $requestId, 'expiresInSeconds' => 300]);
+    }
+
     if ($method === 'GET' && $path === '/health') {
         json_response(['ok' => true, 'engine' => 'php-pdo', 'timestamp' => gmdate('c')]);
     }
@@ -635,6 +664,9 @@ try {
         if ($existing && !$retryIncomplete) {
             json_response(['error' => 'A driver application with this mobile number already exists.'], 409);
         }
+        if (whatsapp_otp_enabled() && !whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $mobile, 'driver_register', (string)($body['otpCode'] ?? ''))) {
+            json_response(['error' => 'Invalid or expired WhatsApp OTP. Request a new code.'], 401);
+        }
 
         $now = gmdate('c');
         $id = $retryIncomplete ? (string)$existing['id'] : 'DRV-APP-' . gmdate('Y') . '-' . bin2hex(random_bytes(8));
@@ -666,6 +698,7 @@ try {
             $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
             $sel->execute([$id]);
             $driver = map_driver($sel->fetch());
+            if (whatsapp_otp_enabled()) whatsapp_set_consent($pdo, 'driver', $mobile, !empty($body['whatsappOptIn']));
             $pdo->commit();
             json_response(['driver' => $driver], $retryIncomplete ? 200 : 201);
         } catch (Throwable $e) {
@@ -695,6 +728,10 @@ try {
             json_response(['error' => 'Invalid mobile number or password.'], 401);
         }
         if ($row['approval_status'] === 'blocked') json_response(['error' => 'Driver account is blocked. Contact support.'], 403);
+        if (whatsapp_otp_enabled() && !whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $mobile, 'driver_login', (string)($body['otpCode'] ?? ''))) {
+            json_response(['error' => 'Invalid or expired WhatsApp OTP. Request a new code.'], 401);
+        }
+        if (whatsapp_otp_enabled()) whatsapp_set_consent($pdo, 'driver', $mobile, !empty($body['whatsappOptIn']));
         $drv = map_driver($row);
         $token = sign_driver_token(['sub' => $drv['id'], 'mobile' => $drv['mobile'], 'city' => $drv['city']]);
         json_response(['driver' => $drv, 'driverToken' => $token]);
@@ -711,6 +748,9 @@ try {
         $email = trim((string)($body['email'] ?? ''));
         $city = trim((string)($body['city'] ?? ''));
         if ($name === '') json_response(['error' => 'Customer name is required.'], 400);
+        if (whatsapp_otp_enabled() && !whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $digits, 'customer_login', (string)($body['otpCode'] ?? ''))) {
+            json_response(['error' => 'Invalid or expired WhatsApp OTP. Request a new code.'], 401);
+        }
         $now = gmdate('c');
 
         $chk = $pdo->prepare('SELECT * FROM customers WHERE phone = ?');
@@ -726,13 +766,30 @@ try {
         }
         $chk->execute([$phone]);
         $saved = $chk->fetch();
+        if (whatsapp_otp_enabled()) whatsapp_set_consent($pdo, 'customer', $phone, !empty($body['whatsappOptIn']));
         json_response(['customer' => [
             'id' => (string)$saved['id'],
             'name' => (string)$saved['name'],
             'phone' => (string)$saved['phone'],
             'email' => (string)($saved['email'] ?? ''),
             'city' => (string)($saved['city'] ?? ''),
-        ]]);
+        ], 'customerToken' => sign_customer_token(['sub' => (string)$saved['id'], 'phone' => (string)$saved['phone'], 'otpVerified' => whatsapp_otp_enabled()])]);
+    }
+
+    if ($method === 'PUT' && $path === '/customers/profile') {
+        $auth = require_customer();
+        $body = read_json_body();
+        $name = trim((string)($body['name'] ?? ''));
+        $email = trim((string)($body['email'] ?? ''));
+        $city = trim((string)($body['city'] ?? ''));
+        if ($name === '' || strlen($name) > 150 || strlen($email) > 191 || strlen($city) > 120) json_response(['error' => 'Enter valid profile details.'], 400);
+        $pdo->prepare('UPDATE customers SET name = ?, email = ?, city = ?, last_active_at = ? WHERE id = ? AND phone = ?')
+            ->execute([$name, $email, $city, gmdate('c'), $auth['sub'], $auth['phone']]);
+        $stmt = $pdo->prepare('SELECT * FROM customers WHERE id = ? AND phone = ?');
+        $stmt->execute([$auth['sub'], $auth['phone']]);
+        $saved = $stmt->fetch();
+        if (!$saved) json_response(['error' => 'Customer not found.'], 404);
+        json_response(['customer' => ['id' => (string)$saved['id'], 'name' => (string)$saved['name'], 'phone' => (string)$saved['phone'], 'email' => (string)$saved['email'], 'city' => (string)$saved['city']]]);
     }
 
     if ($method === 'GET' && $path === '/bookings') {
@@ -1165,6 +1222,32 @@ try {
     // -----------------------------------------------------------------------
     if (str_starts_with($path, '/admin/')) {
         require_admin();
+
+        if ($method === 'GET' && $path === '/admin/whatsapp/config') {
+            json_response(['configured' => whatsapp_configured(), 'otpRequired' => whatsapp_otp_enabled(), 'templates' => [
+                'otp' => whatsapp_template_name('otp') !== '',
+                'rideConfirmed' => whatsapp_template_name('ride_confirmed') !== '',
+                'rideCompleted' => whatsapp_template_name('ride_completed') !== '',
+                'adminMessage' => whatsapp_template_name('admin_message') !== '',
+            ]]);
+        }
+        if ($method === 'POST' && $path === '/admin/whatsapp/messages') {
+            $body = read_json_body();
+            $recipientType = (string)($body['recipientType'] ?? '');
+            $id = (string)($body['recipientId'] ?? '');
+            $message = trim((string)($body['message'] ?? ''));
+            if (!in_array($recipientType, ['driver', 'customer'], true) || $id === '' || $message === '' || strlen($message) > 2000) json_response(['error' => 'Choose one driver or customer and enter a message up to 500 characters.'], 400);
+            $stmt = $recipientType === 'driver'
+                ? $pdo->prepare('SELECT full_name AS name, mobile AS phone FROM drivers WHERE id = ?')
+                : $pdo->prepare('SELECT name, phone FROM customers WHERE id = ?');
+            $stmt->execute([$id]);
+            $recipient = $stmt->fetch();
+            if (!$recipient) json_response(['error' => 'Recipient not found.'], 404);
+            if (!whatsapp_has_consent($pdo, $recipientType, (string)$recipient['phone'])) json_response(['error' => 'Recipient has not opted in to WhatsApp updates.'], 409);
+            try { $sent = whatsapp_send_template((string)$recipient['phone'], 'admin_message', [(string)$recipient['name'], $message]); }
+            catch (Throwable $e) { error_log('MaariGadi admin WhatsApp error: ' . $e->getMessage()); json_response(['error' => 'Meta did not accept the message. Check WhatsApp setup and template approval.'], 503); }
+            json_response($sent);
+        }
 
         if ($method === 'GET' && $path === '/admin/stats') {
             json_response(['stats' => [
@@ -1750,7 +1833,9 @@ try {
             }
             $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $sel->execute([$bookingId]);
-            json_response(['booking' => map_booking($sel->fetch())]);
+            $updatedBooking = $sel->fetch();
+            if ($status === 'completed' && $bk['status'] !== 'completed') whatsapp_notify_ride($pdo, $updatedBooking, 'ride_completed');
+            json_response(['booking' => map_booking($updatedBooking)]);
         }
 
         if ($method === 'PATCH' && preg_match('#^/admin/bookings/([^/]+)/open-ride$#', $path, $m)) {
@@ -1926,7 +2011,10 @@ try {
                 $upd = $pdo->prepare("UPDATE bookings SET status = 'driver_assigned', status_note = 'Direct ride offer accepted by driver.' WHERE id = ? AND status = 'driver_offered' AND assigned_driver_id = ?");
                 $upd->execute([$bookingId, $driverRow['id']]);
                 if ($upd->rowCount() !== 1) json_response(['error' => 'Ride offer is no longer available.'], 409);
-                $chk->execute([$bookingId]); json_response(['booking' => map_booking($chk->fetch())]);
+                $chk->execute([$bookingId]);
+                $confirmedBooking = $chk->fetch();
+                whatsapp_notify_ride($pdo, $confirmedBooking, 'ride_confirmed');
+                json_response(['booking' => map_booking($confirmedBooking)]);
             }
             if (!city_matches_nearby((string)$driverRow['city'], (string)$bk['pickup_city'])) {
                 json_response(['error' => "This open ride is only available to drivers registered near {$bk['pickup_city']}."], 403);
@@ -1977,7 +2065,9 @@ try {
 
             $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $sel->execute([$bookingId]);
-            json_response(['booking' => map_booking($sel->fetch())]);
+            $confirmedBooking = $sel->fetch();
+            whatsapp_notify_ride($pdo, $confirmedBooking, 'ride_confirmed');
+            json_response(['booking' => map_booking($confirmedBooking)]);
         }
 
         if ($method === 'POST' && preg_match('#^/driver/rides/([^/]+)/reject$#', $path, $m)) {
@@ -2007,7 +2097,9 @@ try {
             if ($upd->rowCount() !== 1) json_response(['error' => 'Only an active assigned ride can be completed.'], 409);
             $sel = $pdo->prepare('SELECT * FROM bookings WHERE id = ?');
             $sel->execute([$bookingId]);
-            json_response(['booking' => map_booking($sel->fetch())]);
+            $completedBooking = $sel->fetch();
+            if ($status === 'completed') whatsapp_notify_ride($pdo, $completedBooking, 'ride_completed');
+            json_response(['booking' => map_booking($completedBooking)]);
         }
     }
 

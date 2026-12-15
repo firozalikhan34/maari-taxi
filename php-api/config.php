@@ -48,12 +48,14 @@ function json_response(array $data, int $status = 200): void {
 }
 
 function read_json_body(): array {
+    static $cached = null;
+    if ($cached !== null) return $cached;
     $raw = file_get_contents('php://input');
     if (!$raw) {
-        return [];
+        return $cached = [];
     }
     $decoded = json_decode($raw, true);
-    return is_array($decoded) ? $decoded : [];
+    return $cached = is_array($decoded) ? $decoded : [];
 }
 
 function get_session_secret(): string {
@@ -117,6 +119,7 @@ function require_admin(): array {
 
 function sign_driver_token(array $payload): string {
     $payload['role'] = 'driver';
+    $payload['otpVerified'] = whatsapp_otp_enabled();
     $payload['exp'] = (time() + 24 * 3600) * 1000;
     $encoded = base64url_encode(json_encode($payload));
     $sig = base64url_encode(hash_hmac('sha256', $encoded, get_session_secret(), true));
@@ -133,7 +136,7 @@ function verify_driver_token(string $token): ?array {
         return null;
     }
     $payload = json_decode(base64url_decode($encoded), true);
-    if (!is_array($payload) || ($payload['role'] ?? '') !== 'driver' || ($payload['exp'] ?? 0) < (time() * 1000)) {
+    if (!is_array($payload) || ($payload['role'] ?? '') !== 'driver' || ($payload['exp'] ?? 0) < (time() * 1000) || (whatsapp_otp_enabled() && empty($payload['otpVerified']))) {
         return null;
     }
     return $payload;
@@ -150,6 +153,25 @@ function require_driver(): array {
     }
     json_response(['error' => 'Driver authentication required'], 401);
     return [];
+}
+
+function sign_customer_token(array $payload): string {
+    $payload['role'] = 'customer';
+    $payload['exp'] = (time() + 7 * 24 * 3600) * 1000;
+    $encoded = base64url_encode(json_encode($payload));
+    return $encoded . '.' . base64url_encode(hash_hmac('sha256', $encoded, get_session_secret(), true));
+}
+
+function require_customer(): array {
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    $token = str_starts_with($auth, 'Bearer ') ? trim(substr($auth, 7)) : '';
+    if (!str_contains($token, '.')) json_response(['error' => 'Customer verification required. Please sign in again.'], 401);
+    [$encoded, $sig] = explode('.', $token, 2);
+    $expected = base64url_encode(hash_hmac('sha256', $encoded, get_session_secret(), true));
+    if (!hash_equals($expected, $sig)) json_response(['error' => 'Customer verification required. Please sign in again.'], 401);
+    $payload = json_decode(base64url_decode($encoded), true);
+    if (!is_array($payload) || ($payload['role'] ?? '') !== 'customer' || ($payload['exp'] ?? 0) < time() * 1000 || (getenv('WHATSAPP_OTP_ENABLED') === '1' && empty($payload['otpVerified']))) json_response(['error' => 'Customer verification required. Please sign in again.'], 401);
+    return $payload;
 }
 
 function city_matches_nearby(string $driverCity, string $pickupCity): bool {

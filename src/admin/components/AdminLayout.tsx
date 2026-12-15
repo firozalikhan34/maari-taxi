@@ -15,6 +15,7 @@ import {
   Navigation,
   Wallet,
   TicketPercent,
+  MessageCircle,
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 
@@ -41,6 +42,7 @@ export const AdminLayout: React.FC = () => {
     { to: '/admin/payments', label: 'Payments & Settlements', icon: Wallet },
     { to: '/admin/coupons', label: 'Coupon Codes', icon: TicketPercent },
     { to: '/admin/drivers', label: 'Drivers & Approvals', icon: UserCheck },
+    { to: '/admin/whatsapp', label: 'WhatsApp Messages', icon: MessageCircle },
     { to: '/admin/cities', label: 'Cities & Airports', icon: MapPin },
     { to: '/admin/fleet', label: 'Vehicle Types & Fleet', icon: Car },
     { to: '/admin/fare-config', label: 'Fare Configuration', icon: Calculator },
