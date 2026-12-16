@@ -157,13 +157,13 @@ export const BookingPage: React.FC = () => {
     }
 
     if (step === 5) {
-      if (!userProfile.isLoggedIn) {
+      if (!userProfile.isLoggedIn || !userProfile.name) {
         newErrors.login = 'Please sign in with your mobile number to confirm your ride.';
       }
-      if (!draft.customerName.trim()) {
+      if (!(draft.customerName || userProfile.name).trim()) {
         newErrors.customerName = 'Please enter passenger full name';
       }
-      if (!draft.customerPhone.trim() || draft.customerPhone.replace(/\D/g, '').length < 10) {
+      if (!userProfile.phone || userProfile.phone.replace(/\D/g, '').length < 10) {
         newErrors.customerPhone = 'Please enter a valid 10-digit mobile number';
       }
     }

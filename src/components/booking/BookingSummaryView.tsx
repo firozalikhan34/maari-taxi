@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { 
   MapPin, 
   Calendar, 
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { BookingDraft, FareBreakdown, Vehicle } from '../../types';
 import { useBooking } from '../../context/BookingContext';
+import { CustomerAuthForm } from '../common/CustomerAuthForm';
 
 interface BookingSummaryViewProps {
   draft: BookingDraft;
@@ -51,27 +52,7 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
   isSubmitting = false,
   errors = {},
 }) => {
-  const { userProfile, loginUser, logoutUser } = useBooking();
-
-  // Inline login state
-  const [loginPhone, setLoginPhone] = useState('');
-  const [loginName, setLoginName] = useState('');
-  const [loginError, setLoginError] = useState('');
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = loginPhone.replace(/\D/g, '');
-    if (clean.length !== 10 || !loginName.trim()) {
-      setLoginError('Enter your name and a valid 10 digit mobile number.');
-      return;
-    }
-    setLoginError('');
-    try {
-      await loginUser(loginPhone, loginName.trim());
-    } catch (error) {
-      setLoginError(error instanceof Error ? error.message : 'Unable to connect to the customer service.');
-    }
-  };
+  const { userProfile, logoutUser } = useBooking();
 
   return (
     <div className="space-y-5">
@@ -169,7 +150,7 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
             <h3 className="text-sm font-bold text-slate-900">
               Passenger Account &amp; Contact
             </h3>
-            {userProfile.isLoggedIn ? (
+            {userProfile.isLoggedIn && userProfile.name ? (
               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
                 <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                 Contact saved
@@ -194,14 +175,8 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
           )}
         </div>
 
-        {!userProfile.isLoggedIn ? (
-          <form onSubmit={handleLogin} className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
-            <p className="text-xs text-slate-700">Enter the contact details for this booking.</p>
-            {loginError && <p role="alert" className="text-xs text-rose-700">{loginError}</p>}
-            <input id="booking-contact-name" type="text" value={loginName} onChange={(e) => setLoginName(e.target.value)} placeholder="Full name" required className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
-            <input type="tel" inputMode="numeric" maxLength={10} value={loginPhone} onChange={(e) => setLoginPhone(e.target.value.replace(/\D/g, ''))} placeholder="10 digit mobile number" required className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
-            <button type="submit" className="w-full rounded-xl bg-amber-500 px-4 py-2.5 font-bold text-slate-950">Continue</button>
-          </form>
+        {!userProfile.isLoggedIn || !userProfile.name ? (
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200"><CustomerAuthForm /></div>
         ) : (
           /* Show the booking contact after it is saved */
           <div className="p-3.5 bg-emerald-50/80 border border-emerald-200 rounded-xl space-y-2 text-xs">

@@ -170,7 +170,7 @@ function require_customer(): array {
     $expected = base64url_encode(hash_hmac('sha256', $encoded, get_session_secret(), true));
     if (!hash_equals($expected, $sig)) json_response(['error' => 'Customer verification required. Please sign in again.'], 401);
     $payload = json_decode(base64url_decode($encoded), true);
-    if (!is_array($payload) || ($payload['role'] ?? '') !== 'customer' || ($payload['exp'] ?? 0) < time() * 1000 || (getenv('WHATSAPP_OTP_ENABLED') === '1' && empty($payload['otpVerified']))) json_response(['error' => 'Customer verification required. Please sign in again.'], 401);
+    if (!is_array($payload) || ($payload['role'] ?? '') !== 'customer' || ($payload['exp'] ?? 0) < time() * 1000 || ((getenv('WHATSAPP_OTP_ENABLED') === '1' || (getenv('FIREBASE_WEB_API_KEY') && getenv('FIREBASE_PROJECT_ID'))) && empty($payload['otpVerified']))) json_response(['error' => 'Customer verification required. Please sign in again.'], 401);
     return $payload;
 }
 

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
 import { sendWhatsAppTemplate, whatsappConfigured, whatsappFareSummary, whatsappOtpEnabled, whatsappTemplateName } from './whatsapp';
+import { firebasePhoneEnabled, verifyFirebasePhoneToken } from './firebase-auth';
 
 dotenv.config();
 
@@ -206,10 +207,12 @@ function requireDriver(req: DriverAuthedRequest, res: Response, next: NextFuncti
   next();
 }
 
+function customerOtpRequired(): boolean { return whatsappOtpEnabled() || firebasePhoneEnabled(); }
+
 interface CustomerTokenPayload { sub: string; phone: string; role: 'customer'; otpVerified: boolean; exp: number }
 
-function signCustomerToken(sub: string, phone: string): string {
-  const encoded = Buffer.from(JSON.stringify({ sub, phone, role: 'customer', otpVerified: whatsappOtpEnabled(), exp: Date.now() + 7 * 24 * 60 * 60 * 1000 })).toString('base64url');
+function signCustomerToken(sub: string, phone: string, otpVerified: boolean): string {
+  const encoded = Buffer.from(JSON.stringify({ sub, phone, role: 'customer', otpVerified, exp: Date.now() + 7 * 24 * 60 * 60 * 1000 })).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
 }
@@ -222,7 +225,7 @@ function requireCustomer(req: Request, res: Response, next: NextFunction): void 
   if (!timingSafeStringMatch(sig, expected)) return void res.status(401).json({ error: 'Customer verification required. Please sign in again.' });
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()) as CustomerTokenPayload;
-    if (payload.role !== 'customer' || payload.exp < Date.now() || (whatsappOtpEnabled() && !payload.otpVerified)) throw new Error('Expired');
+    if (payload.role !== 'customer' || payload.exp < Date.now() || (customerOtpRequired() && !payload.otpVerified)) throw new Error('Expired');
     (req as Request & { customerAuth?: CustomerTokenPayload }).customerAuth = payload;
     next();
   } catch { res.status(401).json({ error: 'Customer verification required. Please sign in again.' }); }
@@ -850,7 +853,7 @@ async function startServer() {
     res.json({ ok: true, engine: 'node-sqlite', timestamp: new Date().toISOString() });
   });
 
-  app.get('/api/auth/config', (_req, res) => res.json({ otpRequired: whatsappOtpEnabled() }));
+  app.get('/api/auth/config', (_req, res) => res.json({ otpRequired: whatsappOtpEnabled(), customerOtpRequired: customerOtpRequired(), whatsappAvailable: whatsappOtpEnabled() && whatsappConfigured() && Boolean(whatsappTemplateName('otp')), firebaseAvailable: firebasePhoneEnabled() }));
 
   app.post('/api/auth/otp/request', async (req, res) => {
     if (!whatsappOtpEnabled() || !whatsappConfigured() || !whatsappTemplateName('otp')) return void res.status(503).json({ error: 'WhatsApp OTP is not configured.' });
@@ -882,7 +885,7 @@ async function startServer() {
   });
 
   app.use('/api/bookings', (req, res, next) => {
-    if (!whatsappOtpEnabled()) return next();
+    if (!customerOtpRequired()) return next();
     requireCustomer(req, res, () => {
       const auth = (req as Request & { customerAuth: CustomerTokenPayload }).customerAuth;
       const phone = req.method === 'GET' ? String(req.query.phone || '') : String(req.body?.phone || req.body?.customerPhone || '');
@@ -1588,7 +1591,7 @@ async function startServer() {
   });
 
   // Customer Login / Upsert
-  app.post('/api/customers/login', (req, res) => {
+  app.post('/api/customers/login', async (req, res) => {
     const body = req.body || {};
     const phoneRaw = String(body.phone || '').trim();
     const digits = clean10Digits(phoneRaw);
@@ -1596,21 +1599,30 @@ async function startServer() {
     const email = String(body.email || '').trim();
     const city = String(body.city || '').trim();
 
-    if (digits.length !== 10 || !name) {
-      res.status(400).json({ error: 'Name and valid 10-digit mobile number are required.' });
+    if (digits.length !== 10) {
+      res.status(400).json({ error: 'Valid 10-digit mobile number is required.' });
       return;
     }
-    if (whatsappOtpEnabled() && !consumeWhatsAppOtp(String(body.otpRequestId || ''), digits, 'customer_login', String(body.otpCode || ''))) {
-      return void res.status(401).json({ error: 'Invalid or expired WhatsApp OTP. Request a new code.' });
+    let otpVerified = false;
+    if (body.firebaseIdToken) {
+      try { otpVerified = await verifyFirebasePhoneToken(String(body.firebaseIdToken), digits); }
+      catch (error) { console.error('Firebase phone verification failed:', error); }
+    } else if (whatsappOtpEnabled()) {
+      otpVerified = consumeWhatsAppOtp(String(body.otpRequestId || ''), digits, 'customer_login', String(body.otpCode || ''));
+    }
+    if (customerOtpRequired() && !otpVerified) {
+      return void res.status(401).json({ error: 'Invalid or expired phone verification. Request a new code.' });
     }
 
     const formattedPhone = normalizePhone(digits);
     const now = new Date().toISOString();
     const existing = db.prepare('SELECT * FROM customers WHERE phone = ?').get(formattedPhone) as Record<string, unknown> | undefined;
 
+    if (!existing && !otpVerified && !name) return void res.status(400).json({ error: 'Name is required.' });
+    const needsName = !existing || !String(existing.name || '').trim();
     if (existing) {
       db.prepare('UPDATE customers SET name = ?, email = COALESCE(NULLIF(?, \'\'), email), city = COALESCE(NULLIF(?, \'\'), city), last_active_at = ? WHERE id = ?')
-        .run(name, email, city, now, String(existing.id));
+        .run(name || String(existing.name || ''), email, city, now, String(existing.id));
     } else {
       const custId = `CUST-${crypto.randomBytes(8).toString('hex')}`;
       db.prepare('INSERT INTO customers (id, name, phone, email, city, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -1618,7 +1630,7 @@ async function startServer() {
     }
 
     const saved = db.prepare('SELECT * FROM customers WHERE phone = ?').get(formattedPhone) as Record<string, unknown>;
-    if (whatsappOtpEnabled()) setWhatsAppConsent('customer', formattedPhone, Boolean(body.whatsappOptIn));
+    if (otpVerified && whatsappConfigured()) setWhatsAppConsent('customer', formattedPhone, Boolean(body.whatsappOptIn));
     res.json({
       customer: {
         id: String(saved.id),
@@ -1627,8 +1639,16 @@ async function startServer() {
         email: String(saved.email || ''),
         city: String(saved.city || ''),
       },
-      customerToken: signCustomerToken(String(saved.id), String(saved.phone)),
+      customerToken: signCustomerToken(String(saved.id), String(saved.phone), otpVerified),
+      needsName: needsName && !name,
     });
+  });
+
+  app.get('/api/customers/profile', requireCustomer, (req, res) => {
+    const auth = (req as Request & { customerAuth: CustomerTokenPayload }).customerAuth;
+    const saved = db.prepare('SELECT id, name, phone, email, city FROM customers WHERE id = ? AND phone = ?').get(auth.sub, auth.phone) as Record<string, unknown> | undefined;
+    if (!saved) return void res.status(404).json({ error: 'Customer not found.' });
+    res.json({ customer: saved });
   });
 
   app.put('/api/customers/profile', requireCustomer, (req, res) => {
@@ -1823,8 +1843,10 @@ async function startServer() {
       if (discountAmount === null) return void res.status(400).json({ error: 'Coupon is invalid or expired.' });
       const totalFare = grossFare - discountAmount;
 
-      const customerName = String(body.customerName || '').trim();
-      const customerPhone = normalizePhone(String(body.customerPhone || ''));
+      const verifiedCustomer = customerOtpRequired() ? (req as Request & { customerAuth?: CustomerTokenPayload }).customerAuth : undefined;
+      const account = verifiedCustomer ? db.prepare('SELECT name FROM customers WHERE id = ? AND phone = ?').get(verifiedCustomer.sub, verifiedCustomer.phone) as { name: string } | undefined : undefined;
+      const customerName = verifiedCustomer ? String(account?.name || '').trim() : String(body.customerName || '').trim();
+      const customerPhone = normalizePhone(verifiedCustomer?.phone || String(body.customerPhone || ''));
       const customerEmail = String(body.customerEmail || '').trim();
       const pickupCity = String(body.pickupCity || '').trim();
 

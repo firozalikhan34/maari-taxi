@@ -50,7 +50,7 @@ interface BookingContextType {
   getBookingById: (id: string) => BookingRecord | undefined;
   userProfile: UserProfile;
   updateUserProfile: (updates: Partial<UserProfile>) => Promise<void>;
-  loginUser: (phone: string, name?: string, otp?: { otpRequestId: string; otpCode: string }, whatsappOptIn?: boolean) => Promise<void>;
+  loginUser: (phone: string, name?: string, otp?: { otpRequestId: string; otpCode: string } | { firebaseIdToken: string }, whatsappOptIn?: boolean) => Promise<{ needsName: boolean }>;
   logoutUser: () => void;
   submitDriverApplication: (appData: DriverSignupInput) => Promise<DriverRecord>;
   isMobilePreviewActive: boolean;
@@ -116,8 +116,8 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     if (!userProfile.isLoggedIn) return;
     let active = true;
-    publicApi.getAuthConfig().then(({ otpRequired }) => {
-      if (!active || !otpRequired) return;
+    publicApi.getAuthConfig().then(({ customerOtpRequired }) => {
+      if (!active || !customerOtpRequired) return;
       try {
         const token = localStorage.getItem('maarigadi_v2_customer_token') || '';
         const payload = JSON.parse(atob(token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/')));
@@ -129,6 +129,24 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }).catch(() => {});
     return () => { active = false; };
   }, [userProfile.isLoggedIn, userProfile.phone]);
+
+  useEffect(() => {
+    const token = localStorage.getItem('maarigadi_v2_customer_token');
+    if (!token || !userProfile.isLoggedIn) return;
+    let active = true;
+    publicApi.getCustomerProfile().then(({ customer }) => {
+      if (!active || localStorage.getItem('maarigadi_v2_customer_token') !== token) return;
+      setUserProfile((current) => current.name === customer.name && current.phone === customer.phone && current.email === (customer.email || '') && current.city === (customer.city || '')
+        ? current : { name: customer.name, phone: customer.phone, email: customer.email || '', city: customer.city || '', isLoggedIn: true });
+    }).catch(() => {
+      if (!active || localStorage.getItem('maarigadi_v2_customer_token') !== token) return;
+      localStorage.removeItem('maarigadi_v2_customer_token');
+      setUserProfile(DEFAULT_PROFILE);
+      setBookings([]);
+    });
+    return () => { active = false; };
+  // Restore the saved server session once on page load.
+  }, []);
 
   const refreshBookings = useCallback(async () => {
     if (!userProfile.phone) return;
@@ -297,7 +315,7 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       estimatedDistanceKm: metrics.distanceKm,
       estimatedHours: metrics.hours,
       customerName: draft.customerName || userProfile.name,
-      customerPhone: draft.customerPhone || userProfile.phone,
+      customerPhone: userProfile.phone,
       customerEmail: draft.customerEmail || userProfile.email,
       specialInstructions: draft.specialInstructions,
     });
@@ -333,7 +351,7 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   };
 
-  const loginUser = async (phone: string, name: string = '', otp?: { otpRequestId: string; otpCode: string }, whatsappOptIn = false): Promise<void> => {
+  const loginUser = async (phone: string, name: string = '', otp?: { otpRequestId: string; otpCode: string } | { firebaseIdToken: string }, whatsappOptIn = false): Promise<{ needsName: boolean }> => {
       const res = await publicApi.loginCustomer({
         phone,
         name,
@@ -356,6 +374,7 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         customerPhone: updatedProfile.phone,
         customerEmail: updatedProfile.email,
       }));
+      return { needsName: res.needsName };
   };
 
   const logoutUser = () => {

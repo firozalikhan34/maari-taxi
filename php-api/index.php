@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/payment.php';
 require_once __DIR__ . '/whatsapp.php';
+require_once __DIR__ . '/firebase_auth.php';
 
 send_cors_headers();
 
@@ -270,7 +271,7 @@ function map_booking(array $r): array {
 }
 
 try {
-    if (whatsapp_otp_enabled() && ($path === '/bookings' || preg_match('#^/bookings/[^/]+/(driver-location|review|payment/order|payment/verify|payment/status|cancel)$#', $path))) {
+    if ((whatsapp_otp_enabled() || firebase_phone_enabled()) && ($path === '/bookings' || preg_match('#^/bookings/[^/]+/(driver-location|review|payment/order|payment/verify|payment/status|cancel)$#', $path))) {
         $customerAuth = require_customer();
         $bodyPhone = $method === 'GET' ? (string)($_GET['phone'] ?? '') : (string)(read_json_body()['phone'] ?? read_json_body()['customerPhone'] ?? '');
         if (normalize_phone($bodyPhone) !== normalize_phone((string)($customerAuth['phone'] ?? ''))) json_response(['error' => 'Booking contact does not match your verified number.'], 403);
@@ -347,7 +348,7 @@ try {
     }
     // Health
     if ($method === 'GET' && $path === '/auth/config') {
-        json_response(['otpRequired' => whatsapp_otp_enabled()]);
+        json_response(['otpRequired' => whatsapp_otp_enabled(), 'customerOtpRequired' => whatsapp_otp_enabled() || firebase_phone_enabled(), 'whatsappAvailable' => whatsapp_otp_enabled() && whatsapp_configured() && whatsapp_template_name('otp') !== '', 'firebaseAvailable' => firebase_phone_enabled()]);
     }
 
     if ($method === 'POST' && $path === '/auth/otp/request') {
@@ -747,18 +748,23 @@ try {
         $name = trim((string)($body['name'] ?? ''));
         $email = trim((string)($body['email'] ?? ''));
         $city = trim((string)($body['city'] ?? ''));
-        if ($name === '') json_response(['error' => 'Customer name is required.'], 400);
-        if (whatsapp_otp_enabled() && !whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $digits, 'customer_login', (string)($body['otpCode'] ?? ''))) {
-            json_response(['error' => 'Invalid or expired WhatsApp OTP. Request a new code.'], 401);
+        $otpVerified = false;
+        if (!empty($body['firebaseIdToken'])) {
+            $otpVerified = verify_firebase_phone_token((string)$body['firebaseIdToken'], $digits);
+        } elseif (whatsapp_otp_enabled()) {
+            $otpVerified = whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $digits, 'customer_login', (string)($body['otpCode'] ?? ''));
         }
+        if ((whatsapp_otp_enabled() || firebase_phone_enabled()) && !$otpVerified) json_response(['error' => 'Invalid or expired phone verification. Request a new code.'], 401);
         $now = gmdate('c');
 
         $chk = $pdo->prepare('SELECT * FROM customers WHERE phone = ?');
         $chk->execute([$phone]);
         $existing = $chk->fetch();
+        if (!$existing && !$otpVerified && $name === '') json_response(['error' => 'Customer name is required.'], 400);
+        $needsName = !$existing || trim((string)($existing['name'] ?? '')) === '';
         if ($existing) {
             $upd = $pdo->prepare("UPDATE customers SET name = ?, email = COALESCE(NULLIF(?, ''), email), city = COALESCE(NULLIF(?, ''), city), last_active_at = ? WHERE id = ?");
-            $upd->execute([$name, $email, $city, $now, $existing['id']]);
+            $upd->execute([$name !== '' ? $name : (string)$existing['name'], $email, $city, $now, $existing['id']]);
         } else {
             $cid = 'CUST-' . bin2hex(random_bytes(8));
             $ins = $pdo->prepare('INSERT INTO customers (id, name, phone, email, city, created_at, last_active_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -766,14 +772,23 @@ try {
         }
         $chk->execute([$phone]);
         $saved = $chk->fetch();
-        if (whatsapp_otp_enabled()) whatsapp_set_consent($pdo, 'customer', $phone, !empty($body['whatsappOptIn']));
+        if ($otpVerified && whatsapp_configured()) whatsapp_set_consent($pdo, 'customer', $phone, !empty($body['whatsappOptIn']));
         json_response(['customer' => [
             'id' => (string)$saved['id'],
             'name' => (string)$saved['name'],
             'phone' => (string)$saved['phone'],
             'email' => (string)($saved['email'] ?? ''),
             'city' => (string)($saved['city'] ?? ''),
-        ], 'customerToken' => sign_customer_token(['sub' => (string)$saved['id'], 'phone' => (string)$saved['phone'], 'otpVerified' => whatsapp_otp_enabled()])]);
+        ], 'customerToken' => sign_customer_token(['sub' => (string)$saved['id'], 'phone' => (string)$saved['phone'], 'otpVerified' => $otpVerified]), 'needsName' => $needsName && $name === '']);
+    }
+
+    if ($method === 'GET' && $path === '/customers/profile') {
+        $auth = require_customer();
+        $stmt = $pdo->prepare('SELECT id, name, phone, email, city FROM customers WHERE id = ? AND phone = ?');
+        $stmt->execute([$auth['sub'], $auth['phone']]);
+        $saved = $stmt->fetch();
+        if (!$saved) json_response(['error' => 'Customer not found.'], 404);
+        json_response(['customer' => $saved]);
     }
 
     if ($method === 'PUT' && $path === '/customers/profile') {
@@ -961,8 +976,15 @@ try {
         if ($discountAmount === null) json_response(['error' => 'Coupon is invalid or expired.'], 400);
         $totalFare = $grossFare - $discountAmount;
 
-        $customerName = trim((string)($body['customerName'] ?? ''));
-        $digits = clean_10_digits((string)($body['customerPhone'] ?? ''));
+        $verifiedCustomer = $customerAuth ?? null;
+        $accountName = null;
+        if ($verifiedCustomer) {
+            $nameStmt = $pdo->prepare('SELECT name FROM customers WHERE id = ? AND phone = ?');
+            $nameStmt->execute([$verifiedCustomer['sub'], $verifiedCustomer['phone']]);
+            $accountName = $nameStmt->fetchColumn();
+        }
+        $customerName = $verifiedCustomer ? trim((string)$accountName) : trim((string)($body['customerName'] ?? ''));
+        $digits = clean_10_digits($verifiedCustomer ? (string)$verifiedCustomer['phone'] : (string)($body['customerPhone'] ?? ''));
         $pickupCity = trim((string)($body['pickupCity'] ?? ''));
         $destCity = trim((string)($body['destinationCity'] ?? ''));
         if (!$customerName || strlen($digits) !== 10 || !$pickupCity || ($category !== 'local' && !$destCity)) {

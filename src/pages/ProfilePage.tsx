@@ -19,12 +19,13 @@ import {
 import { useBooking } from '../context/BookingContext';
 
 export const ProfilePage: React.FC = () => {
-  const { userProfile, updateUserProfile, logoutUser, bookings } = useBooking();
+  const { userProfile, updateUserProfile, logoutUser, bookings, refreshBookings } = useBooking();
   const [formData, setFormData] = useState(userProfile);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [saveError, setSaveError] = useState('');
 
   useEffect(() => { setFormData(userProfile); }, [userProfile]);
+  useEffect(() => { if (userProfile.isLoggedIn) void refreshBookings().catch(() => {}); }, [userProfile.isLoggedIn, refreshBookings]);
 
   const completedTrips = bookings.filter((b) => b.status === 'completed').length;
   const activeTrips = bookings.filter((b) => b.status === 'pending_driver_assignment' || b.status === 'driver_assigned').length;
@@ -177,6 +178,26 @@ export const ProfilePage: React.FC = () => {
           <span>Save Profile Changes</span>
         </button>
       </form>
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">
+        <div className="flex items-center justify-between"><h2 className="font-bold text-slate-900">Ride history</h2><Link to="/bookings" className="text-sm font-semibold text-amber-700">All rides</Link></div>
+        <p className="text-xs text-slate-500">{completedTrips} completed, {activeTrips} active</p>
+        {bookings.length === 0 ? <p className="text-sm text-slate-500">Your rides will appear here after booking.</p> : bookings.map((ride) => <Link key={ride.id} to={`/bookings/${ride.id}`} className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 p-3 hover:border-amber-300">
+          <span className="min-w-0"><span className="block truncate text-sm font-semibold text-slate-900">{ride.pickupCity} → {ride.destinationCity || 'Local'}</span><span className="text-xs text-slate-500">{ride.pickupDate} · {ride.status.replaceAll('_', ' ')}</span></span>
+          <span className="shrink-0 text-sm font-bold text-slate-900">₹{ride.fareBreakdown.totalFare.toLocaleString('en-IN')}</span>
+        </Link>)}
+      </section>
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">
+        <h2 className="font-bold text-slate-900">Payments</h2>
+        {bookings.length === 0 ? <p className="text-sm text-slate-500">No payment records yet.</p> : bookings.map((ride) => <Link key={ride.id} to={`/bookings/${ride.id}`} className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3">
+          <span className="text-sm text-slate-700">{ride.id}<span className="block text-xs capitalize text-slate-500">{ride.paymentMethod || 'cash'} · {ride.paymentStatus || 'unpaid'}</span></span>
+          <span className="text-sm font-bold text-slate-900">₹{ride.fareBreakdown.totalFare.toLocaleString('en-IN')}</span>
+        </Link>)}
+      </section>
+      <section className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3">
+        <h2 className="font-bold text-slate-900">Account settings</h2>
+        <p className="text-sm text-slate-600">Update your name, email and city above. Your verified mobile number is used for ride history and cannot be changed here.</p>
+        <button type="button" onClick={logoutUser} className="rounded-xl border border-rose-200 px-4 py-2 text-sm font-semibold text-rose-700">Sign out</button>
+      </section>
     </div>
   );
 };

@@ -56,7 +56,9 @@ try {
   const customerOtp = await call('/auth/otp/request', 'POST', { phone: '9999999999', purpose: 'customer_login' });
   const customerCode = lastCode();
   await call('/customers/login', 'POST', { phone: '9999999999', name: 'Passenger', otpRequestId: customerOtp.requestId, otpCode: '000000' }, undefined, 401);
-  const customer = await call('/customers/login', 'POST', { phone: '9999999999', name: 'Passenger', otpRequestId: customerOtp.requestId, otpCode: customerCode, whatsappOptIn: true });
+  const customer = await call('/customers/login', 'POST', { phone: '9999999999', otpRequestId: customerOtp.requestId, otpCode: customerCode, whatsappOptIn: true });
+  assert.equal(customer.needsName, true);
+  await call('/customers/profile', 'PUT', { name: 'Passenger', email: '', city: 'Pune' }, customer.customerToken);
   await call('/customers/login', 'POST', { phone: '9999999999', name: 'Passenger', otpRequestId: customerOtp.requestId, otpCode: customerCode }, undefined, 401);
   const pickupDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
   const bookingBody = { category: 'outstation', tripType: 'one-way', pickupCity: 'Pune', destinationCity: 'Mumbai', pickupDate, pickupTime: '10:00 AM', selectedVehicleId: vehicle.vehicleType.id, customerName: 'Passenger', customerPhone: '9999999999', paymentMethod: 'cash' };

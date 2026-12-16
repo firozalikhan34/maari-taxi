@@ -40,7 +40,7 @@ async function requestJson<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 export const publicApi = {
-  getAuthConfig: () => requestJson<{ otpRequired: boolean }>('/auth/config'),
+  getAuthConfig: () => requestJson<{ otpRequired: boolean; customerOtpRequired: boolean; whatsappAvailable: boolean; firebaseAvailable: boolean }>('/auth/config'),
   requestOtp: (payload: { phone: string; purpose: 'customer_login' | 'driver_login' | 'driver_register'; password?: string }) =>
     requestJson<{ requestId: string; expiresInSeconds: number }>('/auth/otp/request', { method: 'POST', body: JSON.stringify(payload) }),
   getCities: () => requestJson<{ cities: CityItem[] }>('/cities'),
@@ -95,14 +95,16 @@ export const publicApi = {
   reviewBooking: (id: string, phone: string, rating: number, review: string) => requestJson<{ booking: BookingRecord }>(`/bookings/${encodeURIComponent(id)}/review`, { method: 'POST', body: JSON.stringify({ phone, rating, review }) }),
   getDriverLocation: (id: string, phone: string) => requestJson<{ location: { latitude: number; longitude: number; updatedAt: string } | null }>(`/bookings/${encodeURIComponent(id)}/driver-location?phone=${encodeURIComponent(phone)}`),
 
-  loginCustomer: (payload: { phone: string; name?: string; email?: string; city?: string; otpRequestId?: string; otpCode?: string; whatsappOptIn?: boolean }) =>
+  loginCustomer: (payload: { phone: string; name?: string; email?: string; city?: string; otpRequestId?: string; otpCode?: string; firebaseIdToken?: string; whatsappOptIn?: boolean }) =>
     requestJson<{
       customer: { id: string; name: string; phone: string; email: string; city: string };
       customerToken: string;
+      needsName: boolean;
     }>('/customers/login', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  getCustomerProfile: () => requestJson<{ customer: { id: string; name: string; phone: string; email: string; city: string } }>('/customers/profile'),
   updateCustomerProfile: (payload: { name: string; email: string; city: string }) =>
     requestJson<{ customer: { id: string; name: string; phone: string; email: string; city: string } }>('/customers/profile', { method: 'PUT', body: JSON.stringify(payload) }),
 
