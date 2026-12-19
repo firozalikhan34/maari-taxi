@@ -119,7 +119,7 @@ function require_admin(): array {
 
 function sign_driver_token(array $payload): string {
     $payload['role'] = 'driver';
-    $payload['otpVerified'] = whatsapp_otp_enabled();
+    $payload['otpVerified'] = !empty($payload['otpVerified']);
     $payload['exp'] = (time() + 24 * 3600) * 1000;
     $encoded = base64url_encode(json_encode($payload));
     $sig = base64url_encode(hash_hmac('sha256', $encoded, get_session_secret(), true));
@@ -136,10 +136,15 @@ function verify_driver_token(string $token): ?array {
         return null;
     }
     $payload = json_decode(base64url_decode($encoded), true);
-    if (!is_array($payload) || ($payload['role'] ?? '') !== 'driver' || ($payload['exp'] ?? 0) < (time() * 1000) || (whatsapp_otp_enabled() && empty($payload['otpVerified']))) {
+    if (!is_array($payload) || ($payload['role'] ?? '') !== 'driver' || ($payload['exp'] ?? 0) < (time() * 1000) || (driver_login_otp_required() && empty($payload['otpVerified']))) {
         return null;
     }
     return $payload;
+}
+
+function driver_login_otp_required(): bool {
+    return getenv('WHATSAPP_OTP_ENABLED') === '1'
+        || (trim((string)getenv('FIREBASE_WEB_API_KEY')) !== '' && trim((string)getenv('FIREBASE_PROJECT_ID')) !== '');
 }
 
 function require_driver(): array {

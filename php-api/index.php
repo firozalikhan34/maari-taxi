@@ -348,7 +348,7 @@ try {
     }
     // Health
     if ($method === 'GET' && $path === '/auth/config') {
-        json_response(['otpRequired' => whatsapp_otp_enabled(), 'customerOtpRequired' => whatsapp_otp_enabled() || firebase_phone_enabled(), 'whatsappAvailable' => whatsapp_otp_enabled() && whatsapp_configured() && whatsapp_template_name('otp') !== '', 'firebaseAvailable' => firebase_phone_enabled()]);
+        json_response(['otpRequired' => whatsapp_otp_enabled(), 'customerOtpRequired' => whatsapp_otp_enabled() || firebase_phone_enabled(), 'driverOtpRequired' => driver_login_otp_required(), 'whatsappAvailable' => whatsapp_otp_enabled() && whatsapp_configured() && whatsapp_template_name('otp') !== '', 'firebaseAvailable' => firebase_phone_enabled()]);
     }
 
     if ($method === 'POST' && $path === '/auth/otp/request') {
@@ -729,12 +729,16 @@ try {
             json_response(['error' => 'Invalid mobile number or password.'], 401);
         }
         if ($row['approval_status'] === 'blocked') json_response(['error' => 'Driver account is blocked. Contact support.'], 403);
-        if (whatsapp_otp_enabled() && !whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $mobile, 'driver_login', (string)($body['otpCode'] ?? ''))) {
-            json_response(['error' => 'Invalid or expired WhatsApp OTP. Request a new code.'], 401);
+        $otpVerified = false;
+        if (!empty($body['firebaseIdToken'])) {
+            $otpVerified = verify_firebase_phone_token((string)$body['firebaseIdToken'], $mobile);
+        } elseif (whatsapp_otp_enabled()) {
+            $otpVerified = whatsapp_otp_consume($pdo, (string)($body['otpRequestId'] ?? ''), $mobile, 'driver_login', (string)($body['otpCode'] ?? ''));
         }
-        if (whatsapp_otp_enabled()) whatsapp_set_consent($pdo, 'driver', $mobile, !empty($body['whatsappOptIn']));
+        if (driver_login_otp_required() && !$otpVerified) json_response(['error' => 'Invalid or expired phone verification. Request a new code.'], 401);
+        if ($otpVerified && whatsapp_configured()) whatsapp_set_consent($pdo, 'driver', $mobile, !empty($body['whatsappOptIn']));
         $drv = map_driver($row);
-        $token = sign_driver_token(['sub' => $drv['id'], 'mobile' => $drv['mobile'], 'city' => $drv['city']]);
+        $token = sign_driver_token(['sub' => $drv['id'], 'mobile' => $drv['mobile'], 'city' => $drv['city'], 'otpVerified' => $otpVerified]);
         json_response(['driver' => $drv, 'driverToken' => $token]);
     }
 

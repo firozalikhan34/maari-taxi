@@ -1,0 +1,27 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.maarigadi.customer'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.maarigadi.customer'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        debug { manifestPlaceholders = [usesCleartextTraffic: 'true'] }
+        release {
+            manifestPlaceholders = [usesCleartextTraffic: 'false']
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

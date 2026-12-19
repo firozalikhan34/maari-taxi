@@ -1,0 +1,6 @@
+@import "../../src/index.css";
+@source "../../src";
+
+html { background: #020617; }
+body { padding-top: env(safe-area-inset-top); }
+nav[aria-label="Mobile Navigation"] { padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }

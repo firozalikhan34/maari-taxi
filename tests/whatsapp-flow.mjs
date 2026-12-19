@@ -43,7 +43,13 @@ async function waitFor(predicate) {
   }
   throw new Error('Timed out waiting for WhatsApp events');
 }
-function lastCode() { return messages.at(-1).template.components[0].parameters[0].text; }
+function lastCode() {
+  const components = messages.at(-1).template.components;
+  assert.equal(components[1].type, 'button');
+  assert.equal(components[1].sub_type, 'url');
+  assert.equal(components[1].parameters[0].text, components[0].parameters[0].text);
+  return components[0].parameters[0].text;
+}
 
 try {
   await waitFor(async () => { try { return (await fetch(`${base}/health`)).ok; } catch { return false; } });

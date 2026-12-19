@@ -708,7 +708,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* Driver Partner Banner (Strictly wrap-safe on mobile) */}
-      <section className="bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-2xl p-4 sm:p-6 border border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-4">
+      {import.meta.env.VITE_CUSTOMER_ANDROID !== 'true' && <section className="bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-2xl p-4 sm:p-6 border border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="space-y-1 text-center sm:text-left w-full sm:w-auto">
           <span className="text-[10px] uppercase font-bold tracking-widest text-amber-400">Driver Partner Program</span>
           <h3 className="text-base sm:text-lg font-bold">Own a commercial car or taxi fleet?</h3>
@@ -730,7 +730,7 @@ export const HomePage: React.FC = () => {
             Driver Login
           </Link>
         </div>
-      </section>
+      </section>}
 
       {/* FAQ Accordion Section */}
       <section className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200 shadow-xs space-y-3">

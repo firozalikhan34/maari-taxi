@@ -1,0 +1,10 @@
+{
+  "name": "maarigadi-customer-android",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:web": "vite build --config vite.config.ts",
+    "build:apk": "npm run build:web && node build-debug.mjs",
+    "check": "tsc --noEmit -p tsconfig.json"
+  }
+}

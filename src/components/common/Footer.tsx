@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Phone, MessageSquare, ShieldCheck, Car, Heart } from 'lucide-react';
 
 export const Footer: React.FC = () => {
+  const customerAndroid = import.meta.env.VITE_CUSTOMER_ANDROID === 'true';
   const settings = useSiteSettings();
   return (
     <footer className="bg-slate-950 text-slate-400 text-xs border-t border-slate-800 pb-20 md:pb-8">
@@ -49,7 +50,7 @@ export const Footer: React.FC = () => {
           </div>
 
           {/* Driver Partner Col */}
-          <div className="space-y-2">
+          {!customerAndroid && <div className="space-y-2">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-200">Driver Partners</h4>
             <p className="text-[11px] leading-relaxed text-slate-400">
               Own a commercial car or fleet? Partner with MaariGadi for high-paying intercity and airport duties.
@@ -75,7 +76,7 @@ export const Footer: React.FC = () => {
                   Partner Login
                 </Link>
               </div>
-          </div>
+          </div>}
 
           {/* 24x7 Support */}
           <div className="space-y-2">
@@ -120,9 +121,9 @@ export const Footer: React.FC = () => {
             <span>·</span>
             <span>No Surge Pricing Guarantee</span>
             <span>·</span>
-            <Link to="/admin" className="text-amber-400/90 hover:text-amber-300 font-semibold underline underline-offset-2">
+            {!customerAndroid && <Link to="/admin" className="text-amber-400/90 hover:text-amber-300 font-semibold underline underline-offset-2">
               Admin Panel
-            </Link>
+            </Link>}
           </div>
         </div>
       </div>

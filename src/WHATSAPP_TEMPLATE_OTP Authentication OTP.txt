@@ -1,0 +1,4 @@
+WHATSAPP_TEMPLATE_OTP	Authentication	OTP {{1}}
+WHATSAPP_TEMPLATE_RIDE_CONFIRMED	Utility	Name {{1}}, booking ID {{2}}, route {{3}}, pickup date/time {{4}}, total fare {{5}}
+WHATSAPP_TEMPLATE_RIDE_COMPLETED	Utility	Name {{1}}, booking ID {{2}}, total fare {{3}}, fare breakdown {{4}}
+WHATSAPP_TEMPLATE_ADMIN_MESSAGE	Utility	Name {{1}}, operational update {{2}}

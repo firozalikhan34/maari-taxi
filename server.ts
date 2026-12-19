@@ -157,7 +157,7 @@ function signDriverToken(payload: Omit<DriverTokenPayload, 'exp' | 'role'>): str
   const full: DriverTokenPayload = {
     ...payload,
     role: 'driver',
-    otpVerified: whatsappOtpEnabled(),
+    otpVerified: Boolean(payload.otpVerified),
     exp: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
   };
   const encoded = Buffer.from(JSON.stringify(full)).toString('base64url');
@@ -177,7 +177,7 @@ function verifyDriverToken(token: string): DriverTokenPayload | null {
   }
   try {
     const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as DriverTokenPayload;
-    if (payload.role !== 'driver' || !payload.exp || payload.exp < Date.now() || (whatsappOtpEnabled() && !payload.otpVerified)) {
+    if (payload.role !== 'driver' || !payload.exp || payload.exp < Date.now() || (driverLoginOtpRequired() && !payload.otpVerified)) {
       return null;
     }
     return payload;
@@ -208,6 +208,7 @@ function requireDriver(req: DriverAuthedRequest, res: Response, next: NextFuncti
 }
 
 function customerOtpRequired(): boolean { return whatsappOtpEnabled() || firebasePhoneEnabled(); }
+function driverLoginOtpRequired(): boolean { return whatsappOtpEnabled() || firebasePhoneEnabled(); }
 
 interface CustomerTokenPayload { sub: string; phone: string; role: 'customer'; otpVerified: boolean; exp: number }
 
@@ -847,13 +848,31 @@ function notifyWhatsAppRide(row: Record<string, unknown>, event: 'ride_confirmed
 // ---------------------------------------------------------------------------
 async function startServer() {
   const app = express();
+  // The bundled customer Android app uses a secure local origin for its UI.
+  // Its API calls still require the same bearer token checks as the web client.
+  app.use('/api', (req, res, next) => {
+    const androidOrigins = ['https://appassets.androidplatform.net'];
+    if (process.env.FIREBASE_PROJECT_ID) {
+      androidOrigins.push(`https://${process.env.FIREBASE_PROJECT_ID}.firebaseapp.com`);
+      androidOrigins.push(`https://${process.env.FIREBASE_PROJECT_ID}.web.app`);
+    }
+    const origin = String(req.headers.origin || '');
+    if (androidOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') return void res.sendStatus(204);
+    }
+    next();
+  });
   app.use(express.json({ limit: '4mb', verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, engine: 'node-sqlite', timestamp: new Date().toISOString() });
   });
 
-  app.get('/api/auth/config', (_req, res) => res.json({ otpRequired: whatsappOtpEnabled(), customerOtpRequired: customerOtpRequired(), whatsappAvailable: whatsappOtpEnabled() && whatsappConfigured() && Boolean(whatsappTemplateName('otp')), firebaseAvailable: firebasePhoneEnabled() }));
+  app.get('/api/auth/config', (_req, res) => res.json({ otpRequired: whatsappOtpEnabled(), customerOtpRequired: customerOtpRequired(), driverOtpRequired: driverLoginOtpRequired(), whatsappAvailable: whatsappOtpEnabled() && whatsappConfigured() && Boolean(whatsappTemplateName('otp')), firebaseAvailable: firebasePhoneEnabled() }));
 
   app.post('/api/auth/otp/request', async (req, res) => {
     if (!whatsappOtpEnabled() || !whatsappConfigured() || !whatsappTemplateName('otp')) return void res.status(503).json({ error: 'WhatsApp OTP is not configured.' });
@@ -1315,7 +1334,7 @@ async function startServer() {
   });
 
   // Driver Login (Checks DB approval_status & scrypt password)
-  app.post('/api/drivers/login', (req, res) => {
+  app.post('/api/drivers/login', async (req, res) => {
     const body = req.body || {};
     const mobileDigits = clean10Digits(String(body.mobile || ''));
     const password = String(body.password || '');
@@ -1338,16 +1357,24 @@ async function startServer() {
       return;
     }
     if (row.approval_status === 'blocked') return void res.status(403).json({ error: 'Driver account is blocked. Contact support.' });
-    if (whatsappOtpEnabled() && !consumeWhatsAppOtp(String(body.otpRequestId || ''), mobileDigits, 'driver_login', String(body.otpCode || ''))) {
-      return void res.status(401).json({ error: 'Invalid or expired WhatsApp OTP. Request a new code.' });
+    let otpVerified = false;
+    if (body.firebaseIdToken) {
+      try { otpVerified = await verifyFirebasePhoneToken(String(body.firebaseIdToken), mobileDigits); }
+      catch (error) { console.error('Driver Firebase phone verification failed:', error); }
+    } else if (whatsappOtpEnabled()) {
+      otpVerified = consumeWhatsAppOtp(String(body.otpRequestId || ''), mobileDigits, 'driver_login', String(body.otpCode || ''));
     }
-    if (whatsappOtpEnabled()) setWhatsAppConsent('driver', mobileDigits, Boolean(body.whatsappOptIn));
+    if (driverLoginOtpRequired() && !otpVerified) {
+      return void res.status(401).json({ error: 'Invalid or expired phone verification. Request a new code.' });
+    }
+    if (otpVerified && whatsappConfigured()) setWhatsAppConsent('driver', mobileDigits, Boolean(body.whatsappOptIn));
 
     const driver = mapDriverRow(row);
     const driverToken = signDriverToken({
       sub: driver.id,
       mobile: driver.mobile,
       name: driver.fullName,
+      otpVerified,
     });
     res.json({ driver, driverToken });
   });

@@ -2,6 +2,8 @@
 
 React and TypeScript frontend with customer (`/`), driver (`/driver`), and admin (`/admin`) panels. The default API is the Express and SQLite server in `server.ts`. A PHP and MySQL API is available in `php-api/`.
 
+The separate customer Android project is in [android-customer](android-customer/README.md). It packages the shared customer frontend and uses the same API endpoints.
+
 ## Run locally
 
 Requires Node.js 24 or newer for `node:sqlite`.
@@ -34,7 +36,7 @@ Driver registration requires a photo, licence, Aadhaar, RC and insurance files (
 
 Customer booking, driver registration and ride actions, and admin operations use API endpoints. Cash bookings enter the dispatch queue immediately. Online bookings use a server-signed route quote and wait for captured Razorpay payment before dispatch. Set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` on the API server, and use a stable `SESSION_SECRET` for signed quotes. Configure a `payment.captured` webhook at `/api/payments/razorpay/webhook` (or `/php-api/payments/razorpay/webhook` for PHP). Enable automatic payment capture in the Razorpay Dashboard. The customer can retry checkout or check payment status from booking details if a browser callback is missed. Online booking cancellation and refunds require manual support handling. Test with test keys before switching to live keys. For an existing PHP database, run `php-api/migrate_payments.sql`; a new database gets the columns from `php-api/schema.sql`.
 
-When WhatsApp OTP or Firebase Phone Auth is enabled, customer sign-in issues a verified session and booking actions require its matching phone number. While both providers are unconfigured, legacy phone-only booking access remains active. See [FIREBASE_SETUP.md](FIREBASE_SETUP.md) for Firebase setup. Driver ride alerts work while the portal is open, with optional browser notifications; background push is not configured. Driver earnings show amounts due, but bank transfers and settlement status are not tracked.
+When WhatsApp OTP or Firebase Phone Auth is enabled, customer sign-in issues a verified session and booking actions require its matching phone number. Driver sign-in requires a password and either WhatsApp or Firebase phone verification when a provider is enabled. While both providers are unconfigured, legacy phone-only booking access remains active. See [FIREBASE_SETUP.md](FIREBASE_SETUP.md) for Firebase setup. Driver ride alerts work while the portal is open, with optional browser notifications; background push is not configured. Driver earnings show amounts due, but bank transfers and settlement status are not tracked.
 
 Run `npm run lint` and `npm run build` to check the frontend. Run `php -l php-api/config.php` and `php -l php-api/index.php` to check PHP syntax.
 For an isolated Node API flow check, start `npm run dev` with a fresh `MAARIGADI_DB_PATH`, then run `node tests/driver-flow.mjs` (default test URL: `http://localhost:3199/api`; override with `TEST_API_BASE`). The test creates an admin, driver and bookings in that database.
@@ -45,13 +47,13 @@ For an existing database missing the driver ride/location and coupon tables, bac
 
 ## Meta WhatsApp Cloud API
 
-The integration supports WhatsApp OTP for customer sign-in and driver registration/sign-in, ride confirmation when a driver accepts, a completion message with the saved fare breakdown, and an admin message composer at `/admin/whatsapp`. It uses the official Meta Cloud API `/{phone-number-id}/messages` endpoint. Once WhatsApp OTP is enabled, driver sign-in requires the code. Customer booking endpoints require a verified session when either WhatsApp OTP or Firebase Phone Auth is enabled. WhatsApp OTPs expire after five minutes, allow five attempts, and are rate-limited to five requests per phone per hour.
+The integration supports WhatsApp OTP for customer sign-in and driver registration/sign-in, ride confirmation when a driver accepts, a completion message with the saved fare breakdown, and an admin message composer at `/admin/whatsapp`. It uses the official Meta Cloud API `/{phone-number-id}/messages` endpoint. Driver sign-in requires phone verification when either WhatsApp OTP or Firebase Phone Auth is enabled. Customer booking endpoints require a verified session when either provider is enabled. WhatsApp OTPs expire after five minutes, allow five attempts, and are rate-limited to five requests per phone per hour.
 
-The Meta business account, business phone number, permanent system-user access token with `whatsapp_business_messaging` permission, and approved templates must be set up separately in [Meta WhatsApp Manager](https://business.facebook.com/wa/manage/message-templates/). Create these templates in the same language as `WHATSAPP_TEMPLATE_LANGUAGE` (default `en_US`), with **positional body parameters** in this exact order:
+The Meta business account, business phone number, system-user access token with `whatsapp_business_messaging` permission, and approved templates must be set up separately in [Meta WhatsApp Manager](https://business.facebook.com/wa/manage/message-templates/). [WHATSAPP_TEMPLATES.md](WHATSAPP_TEMPLATES.md) contains copy-ready MaariGadi templates and sample values. Create these templates in the same language as `WHATSAPP_TEMPLATE_LANGUAGE` (default `en_US`), with **positional body parameters** in this exact order:
 
-| Environment variable | Template category | Body parameters |
+| Environment variable | Template category | Parameters sent by code |
 | --- | --- | --- |
-| `WHATSAPP_TEMPLATE_OTP` | Authentication, no button | OTP code `{{1}}` |
+| `WHATSAPP_TEMPLATE_OTP` | Authentication, Copy code button | OTP code `{{1}}` in both body and button |
 | `WHATSAPP_TEMPLATE_RIDE_CONFIRMED` | Utility | Recipient name `{{1}}`, booking ID `{{2}}`, route `{{3}}`, pickup date/time `{{4}}`, total fare `{{5}}` |
 | `WHATSAPP_TEMPLATE_RIDE_COMPLETED` | Utility | Recipient name `{{1}}`, booking ID `{{2}}`, total fare `{{3}}`, fare breakdown `{{4}}` |
 | `WHATSAPP_TEMPLATE_ADMIN_MESSAGE` | Utility for operational updates only | Recipient name `{{1}}`, admin update `{{2}}` |

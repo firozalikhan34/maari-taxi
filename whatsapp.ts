@@ -37,7 +37,13 @@ export async function sendWhatsAppTemplate(phone: string, event: keyof typeof te
       template: {
         name: template,
         language: { code: process.env.WHATSAPP_TEMPLATE_LANGUAGE?.trim() || 'en_US' },
-        components: [{ type: 'body', parameters: values.map((value) => ({ type: 'text', text: String(value) })) }],
+        components: [
+          { type: 'body', parameters: values.map((value) => ({ type: 'text', text: String(value) })) },
+          ...(event === 'otp' ? [{
+            type: 'button', sub_type: 'url', index: '0',
+            parameters: [{ type: 'text', text: String(values[0]) }],
+          }] : []),
+        ],
       },
     }),
     signal: AbortSignal.timeout(12000),

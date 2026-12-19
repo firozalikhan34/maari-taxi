@@ -47,6 +47,7 @@ try {
   await waitForHealth();
   const config = await call('/auth/config');
   assert.equal(config.customerOtpRequired, true);
+  assert.equal(config.driverOtpRequired, true);
   assert.equal(config.firebaseAvailable, true);
   await call('/customers/login', 'POST', { phone: '9999999999', name: 'Bypass' }, undefined, 401);
   await call('/customers/login', 'POST', { phone: '9999999999', firebaseIdToken: firebaseToken('8888888888') }, undefined, 401);
@@ -73,9 +74,26 @@ try {
   assert.equal(history.bookings[0].id, booking.id);
   assert.equal(history.bookings[0].paymentMethod, 'cash');
   await call('/bookings?phone=8888888888', 'GET', undefined, returning.customerToken, 403);
-  console.log('Firebase customer verification, account and history flow passed.');
+
+  const png = `data:image/png;base64,${Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(120)]).toString('base64')}`;
+  const driverBody = { fullName: 'Test Driver', mobile: '9876543210', password: 'testpass123', dlNumber: 'MH12345', vehicleCategory: 'sedan', vehicleRegNumber: 'MH12AB1234', city: 'Pune', address: 'Pune', experienceYears: 2, documents: { profilePhoto: png, drivingLicence: png, aadhaar: png, vehicleRc: png, insurance: png } };
+  const driver = (await call('/drivers/register', 'POST', driverBody, undefined, 201)).driver;
+  await call(`/admin/drivers/${driver.id}/status`, 'PATCH', { approvalStatus: 'approved' }, admin.token);
+  const driverLogin = { mobile: driverBody.mobile, password: driverBody.password };
+  await call('/drivers/login', 'POST', driverLogin, undefined, 401);
+  await call('/drivers/login', 'POST', { ...driverLogin, password: 'wrong', firebaseIdToken: firebaseToken(driverBody.mobile) }, undefined, 401);
+  await call('/drivers/login', 'POST', { ...driverLogin, firebaseIdToken: firebaseToken('8888888888') }, undefined, 401);
+  await call('/drivers/login', 'POST', { ...driverLogin, firebaseIdToken: firebaseToken(driverBody.mobile, 'other-project') }, undefined, 401);
+  const signedInDriver = await call('/drivers/login', 'POST', { ...driverLogin, firebaseIdToken: firebaseToken(driverBody.mobile) });
+  assert.equal(signedInDriver.driver.id, driver.id);
+  assert.equal((await call('/driver/me', 'GET', undefined, signedInDriver.driverToken)).driver.id, driver.id);
+  console.log('Firebase customer and driver verification flows passed.');
 } finally {
-  child.kill();
+  await new Promise((resolve) => {
+    if (child.exitCode !== null) return resolve();
+    child.once('exit', resolve);
+    child.kill();
+  });
   await new Promise((resolve) => firebase.close(resolve));
   await rm(temp, { recursive: true, force: true });
 }

@@ -1,6 +1,6 @@
-# Customer phone verification setup
+# Customer and driver phone verification setup
 
-The booking summary and `/login` share one customer phone verification flow. When both providers are configured, the customer chooses WhatsApp OTP or Firebase SMS OTP. The first verified sign-in creates a customer account and asks for a name once. Later sign-ins use only the phone number and OTP. Bookings, ride history, and payment status remain linked to that verified phone number.
+The booking summary and `/login` share one customer phone verification flow. Driver sign-in also supports Firebase SMS OTP. When both providers are configured, customers and drivers choose WhatsApp OTP or Firebase SMS OTP. Drivers still enter their password, and the API checks that Firebase verified the same mobile number as the driver account. The first verified customer sign-in creates an account and asks for a name once. Later customer sign-ins use only the phone number and OTP. Bookings, ride history, and payment status remain linked to that verified phone number.
 
 ## Firebase Console
 
@@ -13,7 +13,7 @@ No Firebase service-account private key is needed for this flow. The API server 
 
 ## WhatsApp option
 
-Set up the Meta account, approved authentication template, and `WHATSAPP_*` server variables described in `README.md`. For an existing MySQL database, run `SOURCE /opt/maarigadi/php-api/migrate_whatsapp.sql;` before enabling `WHATSAPP_OTP_ENABLED=1`. WhatsApp and Firebase can be enabled independently; the customer choice appears when both are ready. Driver OTP continues to use the WhatsApp provider.
+Set up the Meta account, approved authentication template, and `WHATSAPP_*` server variables described in `README.md`. For an existing MySQL database, run `SOURCE /opt/maarigadi/php-api/migrate_whatsapp.sql;` before enabling `WHATSAPP_OTP_ENABLED=1`. WhatsApp and Firebase can be enabled independently; customer and driver sign-in show both choices when both are ready. Driver registration continues to use WhatsApp OTP when WhatsApp OTP is enabled.
 
 With neither provider configured, the old contact form remains available so an existing deployment does not unexpectedly stop taking bookings. Turn on at least one provider to require verified customer sessions. Existing unverified sessions then require a fresh OTP.
 

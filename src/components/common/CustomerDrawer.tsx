@@ -25,6 +25,7 @@ interface CustomerDrawerProps {
 }
 
 export const CustomerDrawer: React.FC<CustomerDrawerProps> = ({ isOpen, onClose }) => {
+  const customerAndroid = import.meta.env.VITE_CUSTOMER_ANDROID === 'true';
   const navigate = useNavigate();
   const { userProfile, logoutUser, bookings } = useBooking();
 
@@ -47,7 +48,7 @@ export const CustomerDrawer: React.FC<CustomerDrawerProps> = ({ isOpen, onClose 
       badge: bookings.length > 0 ? bookings.length : undefined
     },
     { to: '/profile', label: 'My Profile', icon: User, exact: false },
-    { 
+    ...(!customerAndroid ? [{
       to: '/driver/dashboard', 
       label: 'Driver Partner Portal', 
       icon: UserCheck, 
@@ -59,7 +60,7 @@ export const CustomerDrawer: React.FC<CustomerDrawerProps> = ({ isOpen, onClose 
       label: 'Admin Control Panel',
       icon: ShieldCheck,
       exact: false,
-    },
+    }] : []),
   ];
 
   return (

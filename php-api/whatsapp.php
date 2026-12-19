@@ -105,6 +105,14 @@ function whatsapp_send_template(string $phone, string $event, array $parameters)
             ]],
         ],
     ];
+    if ($event === 'otp') {
+        $payload['template']['components'][] = [
+            'type' => 'button',
+            'sub_type' => 'url',
+            'index' => '0',
+            'parameters' => [['type' => 'text', 'text' => (string)$parameters[0]]],
+        ];
+    }
     $url = "https://graph.facebook.com/{$version}/" . trim((string)getenv('WHATSAPP_PHONE_NUMBER_ID')) . '/messages';
     $curl = curl_init($url);
     if ($curl === false) throw new RuntimeException('Could not initialize WhatsApp request.');

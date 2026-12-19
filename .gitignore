@@ -8,4 +8,9 @@ coverage/
 .env*
 !.env.example
 data/
+android-customer/.gradle/
+android-customer/.idea/
+android-customer/local.properties
+android-customer/app/src/main/assets/web/
+android-customer/app/build/
 

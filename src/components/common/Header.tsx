@@ -6,6 +6,7 @@ import { useBooking } from '../../context/BookingContext';
 import { CustomerDrawer } from './CustomerDrawer';
 
 export const Header: React.FC = () => {
+  const customerAndroid = import.meta.env.VITE_CUSTOMER_ANDROID === 'true';
   const settings = useSiteSettings();
   const location = useLocation();
   const { userProfile } = useBooking();
@@ -78,7 +79,7 @@ export const Header: React.FC = () => {
             >
               Profile
             </Link>
-            <Link
+            {!customerAndroid && <Link
               to="/driver/dashboard"
               className={`flex items-center gap-1.5 transition-colors hover:text-amber-300 whitespace-nowrap px-2.5 py-1 rounded-md ${
                 isDriverRoute
@@ -88,7 +89,7 @@ export const Header: React.FC = () => {
             >
               <UserCheck className="w-3.5 h-3.5" />
               <span>Driver Portal</span>
-            </Link>
+            </Link>}
           </nav>
 
           {/* Zone 3: Quick Action & Support */}
@@ -120,13 +121,13 @@ export const Header: React.FC = () => {
             )}
 
             {/* Quick Driver Link for Mobile viewports */}
-            <Link
+            {!customerAndroid && <Link
               to="/driver/dashboard"
               className="p-1.5 sm:p-2 text-amber-400 hover:text-amber-300 rounded-lg bg-slate-900 border border-slate-800 active:scale-95 transition-all"
               title="Driver Portal"
             >
               <UserCheck className="w-4 h-4" />
-            </Link>
+            </Link>}
           </div>
         </div>
       </header>

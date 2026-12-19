@@ -28,7 +28,9 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
     publicApi.getAuthConfig().then((value) => {
       if (!active) return;
       setConfig(value);
-      setMethod(value.whatsappAvailable ? 'whatsapp' : 'firebase');
+      const androidFirebaseReady = import.meta.env.VITE_CUSTOMER_ANDROID === 'true'
+        && value.firebaseAvailable && firebaseClientConfigured();
+      setMethod(androidFirebaseReady || !value.whatsappAvailable ? 'firebase' : 'whatsapp');
     }).catch(() => { if (active) setError('Could not load phone verification settings.'); });
     return () => { active = false; verifier.current?.clear(); };
   }, []);
