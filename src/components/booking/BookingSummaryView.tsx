@@ -313,8 +313,8 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
         <h3 className="text-sm font-bold text-slate-900">Payment method</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {([
-            ['cash', 'Cash on ride', 'Pay the driver after your ride'],
             ['online', 'Online payment', onlineAvailable ? 'Pay now with Razorpay' : 'Available after payment setup'],
+            ['cash', 'Cash on ride', 'Pay the driver after your ride'],
           ] as const).map(([method, title, description]) => (
             <label key={method} className={`flex items-start gap-3 p-3 rounded-xl border ${method === 'online' && !onlineAvailable ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} ${paymentMethod === method ? 'border-amber-500 bg-amber-50' : 'border-slate-200'}`}>
               <input type="radio" name="paymentMethod" value={method} checked={paymentMethod === method} disabled={method === 'online' && !onlineAvailable} onChange={() => onPaymentMethodChange(method)} className="mt-1 accent-amber-600" />

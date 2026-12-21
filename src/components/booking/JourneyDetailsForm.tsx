@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Calendar, Clock, Users, Briefcase, Plane, AlertCircle, Route, RefreshCw, Navigation } from 'lucide-react';
+import { Calendar, Clock, Users, Briefcase, Plane, AlertCircle, Route, Navigation } from 'lucide-react';
 import { BookingDraft, DistanceCalculationResult } from '../../types';
 import { CityAutocomplete } from './CityAutocomplete';
 import { publicApi } from '../../services/api';
@@ -21,6 +21,10 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
   const isToAirport = draft.tripType === 'to-airport';
   const isLocal = draft.category === 'local';
   const isOutstation = draft.category === 'outstation';
+  const hasCompleteRoute = Boolean(
+    draft.pickupCity.trim() && draft.pickupAddress.trim() && draft.destinationAddress.trim() &&
+    (isLocal || draft.destinationCity.trim())
+  );
 
   const [isCalculatingDistance, setIsCalculatingDistance] = useState(false);
   const [distanceMeta, setDistanceMeta] = useState<DistanceCalculationResult | null>(null);
@@ -290,28 +294,22 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
           <div>
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
               <Navigation className="w-4 h-4 text-amber-600" />
-              <span>Live Distance &amp; Duration Calculator</span>
+              <span>Live Distance &amp; Duration</span>
             </h3>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Calculated from exact pickup &amp; drop addresses{isRoundTrip ? ` (Round-Trip · ${distanceMeta?.tripDays || 2} days)` : ''}
+              Automatically calculated from exact pickup &amp; drop addresses{isRoundTrip ? ` (Round-Trip · ${distanceMeta?.tripDays || 2} days)` : ''}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2" role="status" aria-live="polite">
+            {hasCompleteRoute && !distanceMeta && !distanceError && (
+              <span className="text-[11px] font-semibold text-slate-600">Calculating route automatically...</span>
+            )}
             {(draft.distanceSource === 'Google Maps Routes API' || distanceMeta?.provider === 'google_routes') && (
               <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
                 Google Maps Routes API
               </span>
             )}
-            <button
-              type="button"
-              onClick={handleCalculateDistance}
-              disabled={isCalculatingDistance}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors disabled:opacity-60 cursor-pointer"
-            >
-              <RefreshCw className={`w-3 h-3 ${isCalculatingDistance ? 'animate-spin' : ''}`} />
-              <span>{isCalculatingDistance ? 'Calculating...' : 'Calculate Distance & Time'}</span>
-            </button>
           </div>
         </div>
 

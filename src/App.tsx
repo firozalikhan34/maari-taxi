@@ -16,11 +16,11 @@ import { LoginPage } from './pages/LoginPage';
 import { PrivacyPolicyPage, TermsAndConditionsPage, ReturnRefundPolicyPage } from './pages/LegalPages';
 
 // Driver Pages
-import { DriverLayout } from './components/driver/DriverLayout';
+import { DriverLayout } from './components/driver/DriverResponsiveLayout';
 import { DriverLoginPage } from './pages/driver/DriverLoginPage';
 import { DriverSignupPage } from './pages/driver/DriverSignupPage';
 import { DriverSubmittedPage } from './pages/driver/DriverSubmittedPage';
-import { DriverDashboardPage } from './pages/driver/DriverDashboardPage';
+import { DriverDashboardPage } from './pages/driver/DriverDashboardContent';
 import { DriverRidesPage } from './pages/driver/DriverRidesPage';
 import { DriverPayoutsPage } from './pages/driver/DriverPayoutsPage';
 import { DriverNotificationsPage } from './pages/driver/DriverNotificationsPage';
