@@ -57,7 +57,27 @@ export const DriverDashboardPage: React.FC = () => {
     try { setReport(await publicApi.getDriverEarnings(driverToken)); setEarningsError(''); }
     catch (err) { setEarningsError(err instanceof Error ? err.message : 'Could not load earnings.'); }
   }, [driverToken]);
-  useEffect(() => { void loadEarnings(); }, [loadEarnings, completedIds]);
+  useEffect(() => {
+    if (!driverToken) { setReport(null); return; }
+    let active = true;
+    let polling = false;
+    const poll = () => {
+      if (!active || polling || document.visibilityState === 'hidden') return;
+      polling = true;
+      void loadEarnings().finally(() => { polling = false; });
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') poll(); };
+    poll();
+    const timer = window.setInterval(poll, 30000);
+    window.addEventListener('focus', poll);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', poll);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [driverToken, loadEarnings, completedIds]);
 
   const runRideAction = async (id: string, action: (id: string) => Promise<void>) => {
     setBusyId(id); setActionError('');
@@ -77,11 +97,11 @@ export const DriverDashboardPage: React.FC = () => {
     : [currentRide?.pickupAddress, currentRide?.pickupCity].filter(Boolean).join(', ');
   const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving`;
 
-  return <div className="space-y-5 pb-8 sm:space-y-6">
+  return <div className="space-y-4 sm:space-y-6">
     <section className="relative overflow-hidden rounded-3xl border border-slate-700 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 p-5 shadow-2xl shadow-slate-950/20 sm:p-7">
       <div className="pointer-events-none absolute -right-20 -top-28 h-72 w-72 rounded-full bg-amber-500/10 blur-3xl" />
       <div className="relative flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between"><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-amber-400">Driver workspace</p><h1 className="mt-2 text-2xl font-extrabold tracking-tight text-white sm:text-3xl">Welcome, {driver?.fullName?.split(' ')[0] || 'Driver'}</h1><p className="mt-1 text-sm text-slate-300">{driver?.approvalStatus === 'approved' ? `Ready for rides in ${driver.city}` : `Account status: ${driver?.approvalStatus || 'Loading'}`}</p></div>
-        <div className="flex flex-wrap gap-2"><button type="button" onClick={() => void toggleAvailability()} disabled={availabilityBusy || driver?.approvalStatus !== 'approved'} aria-label={driver?.isAvailable ? 'Go offline' : 'Go online'} className={`inline-flex min-h-11 items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${driver?.isAvailable ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400' : 'bg-slate-700 text-white hover:bg-slate-600'}`}><span className={`h-2.5 w-2.5 rounded-full ${driver?.isAvailable ? 'bg-slate-950' : 'bg-slate-400'}`} />{availabilityBusy ? 'Updating...' : driver?.isAvailable ? 'Online' : 'Offline'}</button><button type="button" onClick={() => void refresh()} disabled={isSyncingRides} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${isSyncingRides ? 'animate-spin' : ''}`} />Refresh</button></div>
+        <div className="flex items-center gap-2"><button type="button" role="switch" aria-checked={!!driver?.isAvailable} aria-label="Available for new rides" onClick={() => void toggleAvailability()} disabled={availabilityBusy || driver?.approvalStatus !== 'approved'} className="inline-flex min-h-12 items-center gap-3 rounded-2xl border border-white/10 bg-white/5 px-3 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"><span className="min-w-16 text-left">{availabilityBusy ? 'Updating' : driver?.isAvailable ? 'Online' : 'Offline'}</span><span className={`relative h-7 w-12 rounded-full transition-colors ${driver?.isAvailable ? 'bg-emerald-500' : 'bg-slate-600'}`}><span className={`absolute left-1 top-1 h-5 w-5 rounded-full bg-white shadow transition-transform ${driver?.isAvailable ? 'translate-x-5' : ''}`} /></span></button><button type="button" onClick={() => void refresh()} disabled={isSyncingRides} className="hidden min-h-11 items-center gap-2 rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50 sm:inline-flex"><RefreshCw className={`h-4 w-4 ${isSyncingRides ? 'animate-spin' : ''}`} />Refresh</button></div>
       </div>
     </section>
 

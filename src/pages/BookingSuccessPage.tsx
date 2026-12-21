@@ -41,6 +41,14 @@ export const BookingSuccessPage: React.FC = () => {
     );
   }
 
+  const awaitingDriver = booking.status === 'pending_driver_assignment' || booking.status === 'driver_offered';
+  const statusLabel = booking.status === 'in_progress' ? 'Ride in progress'
+    : booking.status === 'driver_assigned' ? 'Driver Assigned'
+    : booking.status === 'driver_offered' ? 'Awaiting driver acceptance'
+    : booking.status === 'pending_payment' ? 'Payment Pending'
+    : booking.status === 'pending_driver_assignment' ? 'Pending'
+    : booking.status === 'completed' ? 'Completed' : 'Cancelled';
+
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-20 px-3.5 sm:px-6 py-6 sm:py-8">
       {/* Confirmation Banner */}
@@ -55,19 +63,19 @@ export const BookingSuccessPage: React.FC = () => {
               Booking Submitted
             </span>
             <span className="text-xs uppercase font-extrabold tracking-widest text-amber-800 bg-amber-100 px-3 py-1 rounded-full border border-amber-300">
-              Status: {booking.status === 'pending_driver_assignment' ? 'Pending' : booking.status.replace(/_/g, ' ')}
+              Status: {statusLabel}
             </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display mt-2">
             Trip Request #{booking.id}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-            Thank you, <strong className="text-slate-800">{booking.customerName}</strong>! Your ride is marked <strong className="text-amber-700">Pending</strong> in the admin dispatch queue for driver assignment.
+            Thank you, <strong className="text-slate-800">{booking.customerName}</strong>! Your booking is <strong className="text-slate-800">{statusLabel}</strong>. View the trip details for the latest updates.
           </p>
         </div>
 
         {/* Operational Notice Box */}
-        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 text-left text-xs text-amber-950 space-y-1.5">
+        {awaitingDriver && <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 text-left text-xs text-amber-950 space-y-1.5">
           <div className="font-bold flex items-center gap-1.5 text-amber-900">
             <ShieldCheck className="w-4 h-4 text-amber-600" />
             <span>Driver Assignment in Progress</span>
@@ -75,7 +83,7 @@ export const BookingSuccessPage: React.FC = () => {
           <p className="leading-relaxed text-[11px] text-amber-900/90">
             The operations team will review this request. Check your booking details for driver assignment and vehicle information.
           </p>
-        </div>
+        </div>}
 
         {/* Trip Receipt Card */}
         <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/90 text-left space-y-3">

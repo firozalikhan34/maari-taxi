@@ -515,7 +515,7 @@ export const HomePage: React.FC = () => {
                     <span className="font-mono text-xs font-bold text-slate-800">{bk.id}</span>
                     <span
                       className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        bk.status === 'driver_assigned'
+                        bk.status === 'driver_assigned' || bk.status === 'in_progress'
                           ? 'bg-emerald-100 text-emerald-800'
                           : bk.status === 'completed'
                           ? 'bg-slate-200 text-slate-700'
@@ -524,7 +524,7 @@ export const HomePage: React.FC = () => {
                           : 'bg-amber-100 text-amber-900'
                       }`}
                     >
-                      {bk.status === 'driver_assigned' ? 'Driver Assigned' : bk.status === 'completed' ? 'Completed' : bk.status === 'cancelled' ? 'Cancelled' : 'Pending'}
+                      {bk.status === 'in_progress' ? 'Ride in progress' : bk.status === 'driver_assigned' ? 'Driver Assigned' : bk.status === 'driver_offered' ? 'Awaiting driver acceptance' : bk.status === 'pending_payment' ? 'Payment Pending' : bk.status === 'completed' ? 'Completed' : bk.status === 'cancelled' ? 'Cancelled' : 'Pending'}
                     </span>
                   </div>
                   <div className="text-xs font-bold text-slate-900 truncate mt-1">

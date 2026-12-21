@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   BookingDraft,
   BookingRecord,
@@ -111,6 +111,10 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       return DEFAULT_PROFILE;
     }
   });
+  const currentBookingPhone = userProfile.isLoggedIn ? userProfile.phone : '';
+  const bookingPhoneRef = useRef(currentBookingPhone);
+  const bookingRequestId = useRef(0);
+  bookingPhoneRef.current = currentBookingPhone;
 
   useEffect(() => {
     if (!userProfile.isLoggedIn) return;
@@ -148,10 +152,13 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const refreshBookings = useCallback(async () => {
-    if (!userProfile.phone) return;
-    const result = await publicApi.getBookings(userProfile.phone);
-    setBookings(result.bookings);
-  }, [userProfile.phone]);
+    if (!currentBookingPhone) return;
+    const requestId = ++bookingRequestId.current;
+    const result = await publicApi.getBookings(currentBookingPhone);
+    if (requestId === bookingRequestId.current && bookingPhoneRef.current === currentBookingPhone) {
+      setBookings(result.bookings);
+    }
+  }, [currentBookingPhone]);
 
   const [isMobilePreviewActive, setIsMobilePreviewActive] = useState<boolean>(false);
 
@@ -179,16 +186,30 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   useEffect(() => {
-    if (!userProfile.isLoggedIn || !userProfile.phone) {
+    if (!currentBookingPhone) {
+      bookingRequestId.current++;
       setBookings([]);
       return;
     }
-    let active = true;
-    publicApi.getBookings(userProfile.phone)
-      .then((res) => { if (active) setBookings(res.bookings); })
-      .catch((err) => console.error('Failed to load customer bookings:', err));
-    return () => { active = false; };
-  }, [userProfile.isLoggedIn, userProfile.phone]);
+    let disposed = false;
+    let polling = false;
+    const poll = () => {
+      if (disposed || polling || document.visibilityState === 'hidden') return;
+      polling = true;
+      void refreshBookings().catch(() => {}).finally(() => { polling = false; });
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') poll(); };
+    poll();
+    const timer = window.setInterval(poll, 15000);
+    window.addEventListener('focus', poll);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', poll);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [currentBookingPhone, refreshBookings]);
 
   useEffect(() => {
     refreshDynamicData();
@@ -302,17 +323,20 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       specialInstructions: draft.specialInstructions,
     });
     const created = res.booking;
+    bookingRequestId.current++;
     setBookings((prev) => [created, ...prev]);
     return created;
   };
 
   const syncBooking = (booking: BookingRecord) => {
+    bookingRequestId.current++;
     setBookings((prev) => prev.map((item) => item.id === booking.id ? booking : item));
   };
 
   const cancelBooking = async (id: string, reason?: string): Promise<boolean> => {
     if (!userProfile.isLoggedIn || !userProfile.phone) throw new Error('Enter your booking contact again.');
     const res = await publicApi.cancelBooking(id, userProfile.phone, reason);
+    bookingRequestId.current++;
     setBookings((prev) => prev.map((b) => (b.id === id ? res.booking : b)));
     return true;
   };

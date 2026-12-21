@@ -32,16 +32,24 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [error, setError] = useState('');
   const seenOpenIds = useRef<Set<string> | null>(null);
   const seenOfferIds = useRef<Set<string> | null>(null);
+  const rideRefreshId = useRef(0);
+  const activeDriverToken = useRef(driverToken);
+  activeDriverToken.current = driverToken;
 
   const logout = useCallback(() => {
+    rideRefreshId.current++;
+    activeDriverToken.current = null;
     localStorage.removeItem(TOKEN_KEY);
     setDriverToken(null);
     setDriver(null);
     setOpenRides([]);
     setAssignedBookings([]);
+    setIsSyncingRides(false);
   }, []);
 
   const login = (record: DriverRecord, token: string) => {
+    rideRefreshId.current++;
+    activeDriverToken.current = token;
     localStorage.setItem(TOKEN_KEY, token);
     setDriverToken(token);
     setDriver(record);
@@ -57,12 +65,14 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const refreshDriverRides = useCallback(async () => {
     if (!driverToken) return;
+    const requestId = ++rideRefreshId.current;
     setIsSyncingRides(true);
     try {
       const [open, assigned] = await Promise.all([
         publicApi.getDriverOpenRides(driverToken),
         publicApi.getDriverMyRides(driverToken),
       ]);
+      if (requestId !== rideRefreshId.current || activeDriverToken.current !== driverToken) return;
       setOpenRides(open.rides);
       if (seenOpenIds.current && open.rides.some((ride) => !seenOpenIds.current!.has(ride.id)) && 'Notification' in window && Notification.permission === 'granted') {
         new Notification('New MaariGadi ride', { body: 'A new ride is available near your city.' });
@@ -76,17 +86,34 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setAssignedBookings(assigned.rides);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load rides.');
+      if (requestId === rideRefreshId.current && activeDriverToken.current === driverToken) {
+        setError(err instanceof Error ? err.message : 'Unable to load rides.');
+      }
     } finally {
-      setIsSyncingRides(false);
+      if (requestId === rideRefreshId.current && activeDriverToken.current === driverToken) setIsSyncingRides(false);
     }
   }, [driverToken]);
 
   useEffect(() => {
     if (!driverToken || !driver) return;
-    refreshDriverRides();
-    const timer = window.setInterval(refreshDriverRides, 15000);
-    return () => window.clearInterval(timer);
+    let disposed = false;
+    let polling = false;
+    const poll = () => {
+      if (disposed || polling || document.visibilityState === 'hidden') return;
+      polling = true;
+      void refreshDriverRides().finally(() => { polling = false; });
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') poll(); };
+    poll();
+    const timer = window.setInterval(poll, 15000);
+    window.addEventListener('focus', poll);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', poll);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [driverToken, driver, refreshDriverRides]);
 
   const acceptOpenRide = async (bookingId: string) => {
