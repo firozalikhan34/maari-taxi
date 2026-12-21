@@ -5,6 +5,7 @@ import {
   DriverApprovalStatus,
   DriverRecord,
   DriverDocumentKind,
+  DriverDocumentUploads,
   FareRule,
   FleetVehicle,
   Vehicle,
@@ -148,6 +149,7 @@ export const adminApi = {
       approvalStatus: DriverApprovalStatus;
       badgeNumber?: string;
       statusNote?: string;
+      documents: DriverDocumentUploads;
     }
   ) =>
     adminRequest<{ driver: DriverRecord }>('/admin/drivers', token, {

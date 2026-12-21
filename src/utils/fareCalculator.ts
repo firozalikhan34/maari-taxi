@@ -7,17 +7,6 @@ import {
   Vehicle,
 } from '../types';
 
-const ROUTE_PRESETS: Array<{ from: string; to: string; km: number; hours: number }> = [
-  { from: 'mumbai', to: 'pune', km: 155, hours: 4 },
-  { from: 'delhi', to: 'agra', km: 230, hours: 5 },
-  { from: 'delhi', to: 'jaipur', km: 280, hours: 6 },
-  { from: 'bengaluru', to: 'mysuru', km: 145, hours: 4 },
-  { from: 'ahmedabad', to: 'vadodara', km: 115, hours: 3 },
-  { from: 'ahmedabad', to: 'surat', km: 265, hours: 6 },
-  { from: 'jaipur', to: 'udaipur', km: 395, hours: 7 },
-  { from: 'chandigarh', to: 'shimla', km: 115, hours: 4 },
-];
-
 export function calculateTripDays(
   tripType: TripType,
   pickupDate?: string,
@@ -32,49 +21,6 @@ export function calculateTripDays(
     }
   }
   return 2;
-}
-
-export function suggestDistanceAndHours(
-  category: RideCategory,
-  tripType: TripType,
-  pickupCity: string = '',
-  destinationCity: string = '',
-  pickupDate?: string,
-  returnDate?: string
-): { distanceKm: number; hours: number } {
-  if (category === 'local') {
-    if (tripType === 'local-4hr-40km') return { distanceKm: 40, hours: 4 };
-    if (tripType === 'local-12hr-120km') return { distanceKm: 120, hours: 12 };
-    if (tripType === 'round-trip') return { distanceKm: 80, hours: 8 };
-    return { distanceKm: 80, hours: 8 };
-  }
-
-  if (category === 'airport') {
-    if (tripType === 'round-trip') {
-      return { distanceKm: 70, hours: 4 };
-    }
-    return { distanceKm: 35, hours: 2 };
-  }
-
-  const from = pickupCity.toLowerCase();
-  const to = destinationCity.toLowerCase();
-  const matched = ROUTE_PRESETS.find(
-    (r) =>
-      (from.includes(r.from) && to.includes(r.to)) ||
-      (from.includes(r.to) && to.includes(r.from))
-  );
-
-  const oneWayKm = matched ? matched.km : 160;
-  const oneWayHrs = matched ? matched.hours : 4;
-
-  if (tripType === 'round-trip') {
-    const tripDays = calculateTripDays(tripType, pickupDate, returnDate);
-    return {
-      distanceKm: oneWayKm * 2,
-      hours: Math.max(oneWayHrs * 2 + 2, (tripDays - 1) * 12 + oneWayHrs),
-    };
-  }
-  return { distanceKm: oneWayKm, hours: oneWayHrs };
 }
 
 export function buildDefaultFareRule(vehicle: Vehicle, rideCategory: RideCategory): FareRule {
@@ -251,42 +197,7 @@ export function resolveDraftMetrics(draft: BookingDraft): {
   distanceKm: number;
   hours: number;
 } {
-  const suggested = suggestDistanceAndHours(
-    draft.category,
-    draft.tripType,
-    draft.pickupCity,
-    draft.destinationCity,
-    draft.pickupDate,
-    draft.returnDate
-  );
-
-  if (draft.category === 'local') {
-    const pkgHours =
-      draft.tripType === 'local-4hr-40km'
-        ? 4
-        : draft.tripType === 'local-12hr-120km'
-        ? 12
-        : 8;
-    const pkgKm =
-      draft.tripType === 'local-4hr-40km'
-        ? 40
-        : draft.tripType === 'local-12hr-120km'
-        ? 120
-        : 80;
-    return {
-      distanceKm: draft.estimatedDistanceKm && draft.estimatedDistanceKm > 0 ? draft.estimatedDistanceKm : pkgKm,
-      hours: draft.estimatedHours && draft.estimatedHours > 0 ? Math.max(draft.estimatedHours, pkgHours) : pkgHours,
-    };
-  }
-
-  return {
-    distanceKm:
-      draft.estimatedDistanceKm && draft.estimatedDistanceKm > 0
-        ? draft.estimatedDistanceKm
-        : suggested.distanceKm,
-    hours:
-      draft.estimatedHours && draft.estimatedHours > 0
-        ? draft.estimatedHours
-        : suggested.hours,
-  };
+  return draft.distanceSource === 'Google Maps Routes API'
+    ? { distanceKm: draft.estimatedDistanceKm || 0, hours: draft.estimatedHours || 0 }
+    : { distanceKm: 0, hours: 0 };
 }

@@ -13,7 +13,6 @@ import {
   Vehicle,
 } from '../types';
 import { publicApi } from '../services/api';
-import { resolveDraftMetrics, suggestDistanceAndHours } from '../utils/fareCalculator';
 
 interface DriverSignupInput {
   fullName: string;
@@ -45,7 +44,7 @@ interface BookingContextType {
   bookings: BookingRecord[];
   refreshBookings: () => Promise<void>;
   syncBooking: (booking: BookingRecord) => void;
-  createBookingFromDraft: (paymentMethod?: 'cash' | 'online', quote?: { distanceKm: number; hours: number; quoteToken?: string }, couponCode?: string) => Promise<BookingRecord | null>;
+  createBookingFromDraft: (paymentMethod: 'cash' | 'online', quote: { distanceKm: number; hours: number; quoteToken: string }, couponCode?: string) => Promise<BookingRecord | null>;
   cancelBooking: (id: string, reason?: string) => Promise<boolean>;
   getBookingById: (id: string) => BookingRecord | undefined;
   userProfile: UserProfile;
@@ -230,27 +229,12 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         (updates.returnDate !== undefined && updates.returnDate !== prev.returnDate);
 
       if (
-        (categoryOrTripChanged || citiesChanged || datesChanged) &&
-        updates.estimatedDistanceKm === undefined &&
-        updates.estimatedHours === undefined
-      ) {
-        const suggested = suggestDistanceAndHours(
-          updated.category,
-          updated.tripType,
-          updated.pickupCity,
-          updated.destinationCity,
-          updated.pickupDate,
-          updated.returnDate
-        );
-        updated.estimatedDistanceKm = suggested.distanceKm;
-        updated.estimatedHours = suggested.hours;
-      }
-
-      if (
         (categoryOrTripChanged || citiesChanged || addressesChanged || datesChanged) &&
         updates.distanceSource === undefined
       ) {
         updated.distanceSource = undefined;
+        updated.estimatedDistanceKm = undefined;
+        updated.estimatedHours = undefined;
       }
 
       return updated;
@@ -266,7 +250,6 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     const dayAfter = new Date(Date.now() + 86400000 * 2).toISOString().split('T')[0];
     const pickupCity = userProfile.city || '';
     const destinationCity = '';
-    const suggested = suggestDistanceAndHours(category, tripType, pickupCity, destinationCity, tomorrow, dayAfter);
 
     setDraft({
       category,
@@ -282,8 +265,8 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       passengers: 3,
       luggage: 2,
       selectedVehicleId: vehicleTypes[0]?.id || '',
-      estimatedDistanceKm: suggested.distanceKm,
-      estimatedHours: suggested.hours,
+      estimatedDistanceKm: undefined,
+      estimatedHours: undefined,
       distanceSource: undefined,
       customerName: userProfile.name,
       customerPhone: userProfile.phone,
@@ -292,12 +275,11 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   };
 
-  const createBookingFromDraft = async (paymentMethod: 'cash' | 'online' = 'cash', quote?: { distanceKm: number; hours: number; quoteToken?: string }, couponCode?: string): Promise<BookingRecord | null> => {
-    const metrics = quote || resolveDraftMetrics(draft);
+  const createBookingFromDraft = async (paymentMethod: 'cash' | 'online', quote: { distanceKm: number; hours: number; quoteToken: string }, couponCode?: string): Promise<BookingRecord | null> => {
     const res = await publicApi.createBooking({
       paymentMethod,
       couponCode,
-      distanceQuoteToken: quote?.quoteToken,
+      distanceQuoteToken: quote.quoteToken,
       category: draft.category,
       tripType: draft.tripType,
       pickupCity: draft.pickupCity,
@@ -312,8 +294,8 @@ export const BookingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       luggage: draft.luggage,
       flightNumber: draft.flightNumber,
       selectedVehicleId: draft.selectedVehicleId || vehicleTypes[0]?.id || '',
-      estimatedDistanceKm: metrics.distanceKm,
-      estimatedHours: metrics.hours,
+      estimatedDistanceKm: quote.distanceKm,
+      estimatedHours: quote.hours,
       customerName: draft.customerName || userProfile.name,
       customerPhone: userProfile.phone,
       customerEmail: draft.customerEmail || userProfile.email,

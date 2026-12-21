@@ -48,6 +48,14 @@ export const publicApi = {
   getVehicles: () => requestJson<{ vehicles: FleetVehicle[] }>('/vehicles'),
   getFareRules: () => requestJson<{ fareRules: FareRule[] }>('/fare-rules'),
   getPaymentConfig: () => requestJson<{ onlineEnabled: boolean }>('/payments/config'),
+  autocompletePlace: (input: string, sessionToken: string, cityOnly = false) =>
+    requestJson<{ predictions: Array<{ placeId: string; description: string }> }>('/places/autocomplete', {
+      method: 'POST', body: JSON.stringify({ input, sessionToken, cityOnly }),
+    }),
+  getPlaceDetails: (placeId: string, sessionToken: string) =>
+    requestJson<{ address: string }>('/places/details', {
+      method: 'POST', body: JSON.stringify({ placeId, sessionToken }),
+    }),
   validateCoupon: (code: string, fare: number) => requestJson<{ code: string; discount: number }>('/coupons/validate', { method: 'POST', body: JSON.stringify({ code, fare }) }),
   getBookings: (phone: string) => requestJson<{ bookings: BookingRecord[] }>(`/bookings?phone=${encodeURIComponent(phone)}`),
 

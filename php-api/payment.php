@@ -10,7 +10,7 @@ function payment_quote_fields(array $body): array {
 }
 
 function sign_distance_quote(array $body, int $km, int $hours): string {
-    $payload = base64url_encode(json_encode([...payment_quote_fields($body), 'km' => $km, 'hours' => $hours, 'exp' => (time() + 900) * 1000]));
+    $payload = base64url_encode(json_encode([...payment_quote_fields($body), 'km' => $km, 'hours' => $hours, 'provider' => 'google_routes', 'exp' => (time() + 900) * 1000]));
     return $payload . '.' . base64url_encode(hash_hmac('sha256', $payload, get_session_secret(), true));
 }
 
@@ -21,7 +21,7 @@ function read_distance_quote(string $token, array $body): ?array {
     $expected = base64url_encode(hash_hmac('sha256', $payload, get_session_secret(), true));
     if (!hash_equals($expected, $signature)) return null;
     $quote = json_decode(base64url_decode($payload), true);
-    if (!is_array($quote) || ($quote['exp'] ?? 0) < time() * 1000 || ($quote['exp'] ?? 0) > (time() + 900) * 1000) return null;
+    if (!is_array($quote) || ($quote['exp'] ?? 0) < time() * 1000 || ($quote['exp'] ?? 0) > (time() + 900) * 1000 || ($quote['provider'] ?? '') !== 'google_routes') return null;
     foreach (payment_quote_fields($body) as $key => $value) if (($quote[$key] ?? null) !== $value) return null;
     $km = $quote['km'] ?? null;
     $hours = $quote['hours'] ?? null;

@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { startGoogleRoutesMock, withGoogleQuote } from './google-test-helper.mjs';
 
 const firebase = createServer(async (req, res) => {
   const chunks = [];
@@ -17,12 +18,13 @@ const firebase = createServer(async (req, res) => {
 });
 await new Promise((resolve) => firebase.listen(0, '127.0.0.1', resolve));
 const firebasePort = firebase.address().port;
+const google = await startGoogleRoutesMock();
 const temp = await mkdtemp(path.join(tmpdir(), 'maarigadi-firebase-test-'));
 const port = 3204;
 const base = `http://127.0.0.1:${port}/api`;
 const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
   cwd: process.cwd(),
-  env: { ...process.env, PORT: String(port), MAARIGADI_DB_PATH: path.join(temp, 'test.db'), WHATSAPP_OTP_ENABLED: '0', FIREBASE_WEB_API_KEY: 'test-key', FIREBASE_PROJECT_ID: 'test-project', FIREBASE_AUTH_TEST_BASE_URL: `http://127.0.0.1:${firebasePort}` },
+  env: { ...process.env, NODE_ENV: 'test', PORT: String(port), MAARIGADI_DB_PATH: path.join(temp, 'test.db'), GOOGLE_MAPS_API_KEY: 'test-key', GOOGLE_ROUTES_TEST_URL: google.url, WHATSAPP_OTP_ENABLED: '0', FIREBASE_WEB_API_KEY: 'test-key', FIREBASE_PROJECT_ID: 'test-project', FIREBASE_AUTH_TEST_BASE_URL: `http://127.0.0.1:${firebasePort}` },
   stdio: 'ignore',
 });
 
@@ -61,7 +63,7 @@ try {
   await call('/admin/cities', 'POST', { name: 'Pune', state: 'Maharashtra' }, admin.token, 201);
   const vehicle = await call('/admin/vehicle-types', 'POST', { name: 'Sedan', slug: 'sedan', models: 'Test', ratePerKm: 12 }, admin.token, 201);
   const pickupDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-  const bookingBody = { category: 'outstation', tripType: 'one-way', pickupCity: 'Pune', destinationCity: 'Mumbai', pickupDate, pickupTime: '10:00 AM', selectedVehicleId: vehicle.vehicleType.id, customerName: 'Wrong Name', customerPhone: '9999999999', paymentMethod: 'cash' };
+  const bookingBody = await withGoogleQuote(call, { category: 'outstation', tripType: 'one-way', pickupCity: 'Pune', pickupAddress: 'Pune Railway Station', destinationCity: 'Mumbai', destinationAddress: 'Mumbai Central Station', pickupDate, pickupTime: '10:00 AM', selectedVehicleId: vehicle.vehicleType.id, customerName: 'Wrong Name', customerPhone: '9999999999', paymentMethod: 'cash' });
   await call('/bookings', 'POST', bookingBody, undefined, 401);
   const booking = (await call('/bookings', 'POST', bookingBody, first.customerToken, 201)).booking;
   assert.equal(booking.customerName, 'Passenger');
@@ -95,5 +97,6 @@ try {
     child.kill();
   });
   await new Promise((resolve) => firebase.close(resolve));
+  await google.close();
   await rm(temp, { recursive: true, force: true });
 }

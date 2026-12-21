@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { 
   MapPin, 
   Calendar, 
@@ -322,6 +323,10 @@ export const BookingSummaryView: React.FC<BookingSummaryViewProps> = ({
           ))}
         </div>
       </div>
+
+      <p className="text-xs leading-5 text-slate-600">
+        By confirming your booking, you agree to our <Link to="/terms-and-conditions" className="font-semibold text-amber-800 underline underline-offset-2">Terms &amp; Conditions</Link> and acknowledge our <Link to="/privacy-policy" className="font-semibold text-amber-800 underline underline-offset-2">Privacy Policy</Link> and <Link to="/return-refund-policy" className="font-semibold text-amber-800 underline underline-offset-2">Return &amp; Refund Policy</Link>.
+      </p>
 
       {/* Manual Driver Assignment Notice & Confirmation CTA */}
       <div className="space-y-3 pt-2">

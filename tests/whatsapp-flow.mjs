@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { startGoogleRoutesMock, withGoogleQuote } from './google-test-helper.mjs';
 
 const messages = [];
 const meta = createServer(async (req, res) => {
@@ -16,13 +17,14 @@ const meta = createServer(async (req, res) => {
 });
 await new Promise((resolve) => meta.listen(0, '127.0.0.1', resolve));
 const metaPort = meta.address().port;
+const google = await startGoogleRoutesMock();
 const temp = await mkdtemp(path.join(tmpdir(), 'maarigadi-whatsapp-test-'));
 const port = 3203;
 const base = `http://127.0.0.1:${port}/api`;
 const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
   cwd: process.cwd(),
   env: {
-    ...process.env, PORT: String(port), MAARIGADI_DB_PATH: path.join(temp, 'test.db'),
+    ...process.env, NODE_ENV: 'test', PORT: String(port), MAARIGADI_DB_PATH: path.join(temp, 'test.db'), GOOGLE_MAPS_API_KEY: 'test-key', GOOGLE_ROUTES_TEST_URL: google.url,
     WHATSAPP_TEST_GRAPH_BASE_URL: `http://127.0.0.1:${metaPort}`,
     WHATSAPP_ACCESS_TOKEN: 'test-token', WHATSAPP_PHONE_NUMBER_ID: '12345', WHATSAPP_OTP_ENABLED: '1',
     WHATSAPP_TEMPLATE_OTP: 'otp_test', WHATSAPP_TEMPLATE_RIDE_CONFIRMED: 'ride_confirmed_test',
@@ -67,7 +69,7 @@ try {
   await call('/customers/profile', 'PUT', { name: 'Passenger', email: '', city: 'Pune' }, customer.customerToken);
   await call('/customers/login', 'POST', { phone: '9999999999', name: 'Passenger', otpRequestId: customerOtp.requestId, otpCode: customerCode }, undefined, 401);
   const pickupDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-  const bookingBody = { category: 'outstation', tripType: 'one-way', pickupCity: 'Pune', destinationCity: 'Mumbai', pickupDate, pickupTime: '10:00 AM', selectedVehicleId: vehicle.vehicleType.id, customerName: 'Passenger', customerPhone: '9999999999', paymentMethod: 'cash' };
+  const bookingBody = await withGoogleQuote(call, { category: 'outstation', tripType: 'one-way', pickupCity: 'Pune', pickupAddress: 'Pune Railway Station', destinationCity: 'Mumbai', destinationAddress: 'Mumbai Central Station', pickupDate, pickupTime: '10:00 AM', selectedVehicleId: vehicle.vehicleType.id, customerName: 'Passenger', customerPhone: '9999999999', paymentMethod: 'cash' });
   await call('/bookings', 'POST', bookingBody, undefined, 401);
   const booking = (await call('/bookings', 'POST', bookingBody, customer.customerToken, 201)).booking;
 
@@ -97,5 +99,6 @@ try {
 } finally {
   child.kill();
   await new Promise((resolve) => meta.close(resolve));
+  await google.close();
   await rm(temp, { recursive: true, force: true });
 }

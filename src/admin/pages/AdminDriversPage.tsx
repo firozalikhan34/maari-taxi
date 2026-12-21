@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { adminApi, AdminAuthError } from '../services/adminApi';
-import { CityItem, DriverApprovalStatus, DriverRecord, Vehicle } from '../../types';
+import { CityItem, DriverApprovalStatus, DriverDocumentKind, DriverRecord, Vehicle } from '../../types';
+import { CAR_PHOTOS, DRIVER_DOCUMENTS, readDriverDocuments } from '../../utils/driverDocuments';
 
 interface DriverFormState {
   fullName: string;
@@ -62,6 +63,8 @@ export const AdminDriversPage: React.FC = () => {
   const [editingDriver, setEditingDriver] = useState<DriverRecord | null>(null);
   const [showFormModal, setShowFormModal] = useState(false);
   const [form, setForm] = useState<DriverFormState>(EMPTY_FORM);
+  const [files, setFiles] = useState<Partial<Record<DriverDocumentKind, File>>>({});
+  const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -98,6 +101,8 @@ export const AdminDriversPage: React.FC = () => {
 
   const openCreateModal = () => {
     setEditingDriver(null);
+    setFiles({});
+    setFormError('');
     setForm({
       ...EMPTY_FORM,
       city: cities[0]?.name || '',
@@ -108,6 +113,8 @@ export const AdminDriversPage: React.FC = () => {
 
   const openEditModal = (drv: DriverRecord) => {
     setEditingDriver(drv);
+    setFiles({});
+    setFormError('');
     setForm({
       fullName: drv.fullName,
       mobile: drv.mobile,
@@ -131,6 +138,7 @@ export const AdminDriversPage: React.FC = () => {
     if (!token) return;
     setSaving(true);
     setMessage(null);
+    setFormError('');
     try {
       if (editingDriver) {
         await adminApi.updateDriver(token, editingDriver.id, {
@@ -150,6 +158,10 @@ export const AdminDriversPage: React.FC = () => {
         });
         setMessage({ type: 'ok', text: `Driver ${form.fullName} updated successfully.` });
       } else {
+        if (DRIVER_DOCUMENTS.some((item) => item.required && !files[item.kind])) {
+          throw new Error('Upload driver photo, driving licence, Aadhaar, vehicle RC and insurance.');
+        }
+        const documents = await readDriverDocuments(files);
         await adminApi.createDriver(token, {
           fullName: form.fullName,
           mobile: form.mobile,
@@ -164,6 +176,7 @@ export const AdminDriversPage: React.FC = () => {
           approvalStatus: form.approvalStatus,
           badgeNumber: form.badgeNumber,
           statusNote: form.statusNote,
+          documents,
         });
         setMessage({ type: 'ok', text: `New driver ${form.fullName} created.` });
       }
@@ -171,7 +184,7 @@ export const AdminDriversPage: React.FC = () => {
       await loadAll();
     } catch (err) {
       if (err instanceof AdminAuthError) logout();
-      else setMessage({ type: 'err', text: err instanceof Error ? err.message : 'Save failed' });
+      else setFormError(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setSaving(false);
     }
@@ -412,6 +425,7 @@ export const AdminDriversPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveDriver} className="space-y-4 text-xs">
+              {formError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-700">{formError}</p>}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Full Name *</label>
@@ -544,6 +558,29 @@ export const AdminDriversPage: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {!editingDriver && <>
+                <div className="border-t border-slate-100 pt-4">
+                  <h4 className="text-sm font-extrabold text-slate-900">Driver documents</h4>
+                  <p className="mt-1 text-xs text-slate-500">All 5 documents are required. JPG or PNG for the driver photo; JPG, PNG or PDF for the others. Maximum 2 MB each.</p>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {DRIVER_DOCUMENTS.map((item) => <label key={item.kind} className="rounded-xl border border-slate-200 bg-slate-50 p-3 font-bold text-slate-700">
+                      {item.label} *
+                      <input type="file" accept={item.kind === 'profilePhoto' ? 'image/jpeg,image/png' : 'image/jpeg,image/png,application/pdf'} required onChange={(event) => setFiles((previous) => ({ ...previous, [item.kind]: event.target.files?.[0] }))} className="mt-2 block w-full text-xs font-normal" />
+                    </label>)}
+                  </div>
+                </div>
+                <div className="border-t border-slate-100 pt-4">
+                  <h4 className="text-sm font-extrabold text-slate-900">Car photos <span className="font-normal text-slate-500">(optional)</span></h4>
+                  <p className="mt-1 text-xs text-slate-500">Add up to 3 JPG or PNG photos, maximum 2 MB each.</p>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {CAR_PHOTOS.map((item) => <label key={item.kind} className="rounded-xl border border-slate-200 bg-slate-50 p-3 font-bold text-slate-700">
+                      {item.label}
+                      <input type="file" accept="image/jpeg,image/png" onChange={(event) => setFiles((previous) => ({ ...previous, [item.kind]: event.target.files?.[0] }))} className="mt-2 block w-full text-xs font-normal" />
+                    </label>)}
+                  </div>
+                </div>
+              </>}
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
                 <button

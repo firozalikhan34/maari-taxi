@@ -13,6 +13,7 @@ import { MyBookingsPage } from './pages/MyBookingsPage';
 import { BookingDetailsPage } from './pages/BookingDetailsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { LoginPage } from './pages/LoginPage';
+import { PrivacyPolicyPage, TermsAndConditionsPage, ReturnRefundPolicyPage } from './pages/LegalPages';
 
 // Driver Pages
 import { DriverLayout } from './components/driver/DriverLayout';
@@ -61,16 +62,7 @@ const GmpQuotaBanner: React.FC = () => {
     >
       <div>
         <strong className="font-bold">Google Maps quota exceeded:</strong>{' '}
-        Distance estimates are using fallback routing.{' '}
-        <a
-          href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline font-bold text-amber-900"
-        >
-          Switch to your own Cloud project API key
-        </a>
-        .
+        Address suggestions or route calculation may be unavailable. Please try again later or contact support.
       </div>
       <button
         type="button"
@@ -191,6 +183,9 @@ export default function App() {
                 </CustomerLayout>
               }
             />
+            <Route path="/privacy-policy" element={<CustomerLayout><PrivacyPolicyPage /></CustomerLayout>} />
+            <Route path="/terms-and-conditions" element={<CustomerLayout><TermsAndConditionsPage /></CustomerLayout>} />
+            <Route path="/return-refund-policy" element={<CustomerLayout><ReturnRefundPolicyPage /></CustomerLayout>} />
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/" replace />} />

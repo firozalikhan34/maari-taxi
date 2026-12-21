@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Calendar, Clock, Users, Briefcase, Plane, AlertCircle, Route, RefreshCw, Navigation } from 'lucide-react';
 import { BookingDraft, DistanceCalculationResult } from '../../types';
 import { CityAutocomplete } from './CityAutocomplete';
-import { resolveDraftMetrics } from '../../utils/fareCalculator';
 import { publicApi } from '../../services/api';
+import { PlaceAutocomplete } from './PlaceAutocomplete';
 
 interface JourneyDetailsFormProps {
   draft: BookingDraft;
@@ -21,16 +21,17 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
   const isToAirport = draft.tripType === 'to-airport';
   const isLocal = draft.category === 'local';
   const isOutstation = draft.category === 'outstation';
-  const metrics = resolveDraftMetrics(draft);
 
   const [isCalculatingDistance, setIsCalculatingDistance] = useState(false);
   const [distanceMeta, setDistanceMeta] = useState<DistanceCalculationResult | null>(null);
   const [distanceError, setDistanceError] = useState('');
+  const routeRequestId = useRef(0);
 
   const handleCalculateDistance = useCallback(async () => {
-    if (!draft.pickupCity.trim()) return;
-    if (!isLocal && !draft.destinationCity.trim() && !draft.destinationAddress.trim()) return;
+    if (!draft.pickupCity.trim() || !draft.pickupAddress.trim() || !draft.destinationAddress.trim()) return;
+    if (!isLocal && !draft.destinationCity.trim()) return;
 
+    const requestId = ++routeRequestId.current;
     setIsCalculatingDistance(true);
     setDistanceError('');
     try {
@@ -44,6 +45,7 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
         pickupDate: draft.pickupDate,
         returnDate: draft.returnDate,
       });
+      if (requestId !== routeRequestId.current) return;
       setDistanceMeta(res);
       onChange({
         estimatedDistanceKm: res.distanceKm,
@@ -51,11 +53,12 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
         distanceSource: res.providerLabel,
       });
     } catch (err) {
+      if (requestId !== routeRequestId.current) return;
       setDistanceError(
         err instanceof Error ? err.message : 'Unable to fetch exact route distance right now.'
       );
     } finally {
-      setIsCalculatingDistance(false);
+      if (requestId === routeRequestId.current) setIsCalculatingDistance(false);
     }
   }, [
     draft.category,
@@ -71,12 +74,15 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
   ]);
 
   useEffect(() => {
-    if (!draft.pickupCity.trim()) return;
+    routeRequestId.current++;
+    setDistanceMeta(null);
+    setIsCalculatingDistance(false);
+    if (!draft.pickupCity.trim() || !draft.pickupAddress.trim() || !draft.destinationAddress.trim()) return;
     if (!isLocal && !draft.destinationCity.trim()) return;
     const timer = window.setTimeout(() => {
-      handleCalculateDistance();
+      void handleCalculateDistance();
     }, 650);
-    return () => window.clearTimeout(timer);
+    return () => { window.clearTimeout(timer); routeRequestId.current++; };
   }, [
     draft.category,
     draft.tripType,
@@ -123,18 +129,8 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
               </p>
             )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Exact Pickup Address / Landmark
-              </label>
-              <input
-                type="text"
-                value={draft.pickupAddress}
-                onChange={(e) => onChange({ pickupAddress: e.target.value })}
-                placeholder="House/Society, Street, Area landmark"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
-              />
-            </div>
+            <PlaceAutocomplete label="Exact Pickup Address / Landmark" value={draft.pickupAddress} city={draft.pickupCity} onChange={(value) => onChange({ pickupAddress: value })} placeholder="Search pickup address or landmark" />
+            {errors.pickupAddress && <p className="text-xs text-rose-600">{errors.pickupAddress}</p>}
           </div>
 
           {/* Destination City & Address */}
@@ -148,16 +144,8 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
                   {draft.pickupCity || 'City'} Limits &amp; Suburbs ({draft.tripType === 'local-4hr-40km' ? '40 KM' : draft.tripType === 'local-12hr-120km' ? '120 KM' : '80 KM'} package limit)
                 </div>
                 <div className="mt-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Exact Drop / First Stop Address
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.destinationAddress}
-                    onChange={(e) => onChange({ destinationAddress: e.target.value })}
-                    placeholder="e.g. BKC Complex, Bandra East, Mumbai"
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
-                  />
+                  <PlaceAutocomplete label="Exact Drop / First Stop Address" value={draft.destinationAddress} city={draft.pickupCity} onChange={(value) => onChange({ destinationAddress: value })} placeholder="Search first stop or enter manually" />
+                  {errors.destinationAddress && <p className="text-xs text-rose-600">{errors.destinationAddress}</p>}
                 </div>
               </div>
             ) : (
@@ -177,18 +165,8 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
                   </p>
                 )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Exact Drop-off Address / Landmark
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.destinationAddress}
-                    onChange={(e) => onChange({ destinationAddress: e.target.value })}
-                    placeholder="Hotel, Society, Terminal, or Street drop landmark"
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all"
-                  />
-                </div>
+                <PlaceAutocomplete label="Exact Drop-off Address / Landmark" value={draft.destinationAddress} city={draft.destinationCity} onChange={(value) => onChange({ destinationAddress: value })} placeholder="Search drop address or landmark" />
+                {errors.destinationAddress && <p className="text-xs text-rose-600">{errors.destinationAddress}</p>}
               </>
             )}
           </div>
@@ -320,9 +298,9 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {(draft.distanceSource || distanceMeta?.providerLabel) && (
+            {(draft.distanceSource === 'Google Maps Routes API' || distanceMeta?.provider === 'google_routes') && (
               <span className="text-[10px] font-bold px-2 py-1 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
-                {draft.distanceSource || distanceMeta?.providerLabel}
+                Google Maps Routes API
               </span>
             )}
             <button
@@ -379,30 +357,13 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onChange({ estimatedDistanceKm: Math.max(5, metrics.distanceKm - 10) })}
-                className="w-8 h-8 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-center"
-              >
-                -
-              </button>
               <input
-                type="number"
-                min={1}
-                max={5000}
-                value={metrics.distanceKm}
-                onChange={(e) =>
-                  onChange({ estimatedDistanceKm: Math.max(1, Math.min(5000, Number(e.target.value) || 1)) })
-                }
-                className="w-16 text-center py-1.5 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 tabular-nums text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                type="text"
+                aria-label="Google route distance in kilometres"
+                value={draft.distanceSource === 'Google Maps Routes API' ? `${draft.estimatedDistanceKm ?? ''} KM` : isCalculatingDistance ? 'Calculating...' : 'Enter route'}
+                readOnly
+                className="w-28 text-center py-1.5 bg-slate-100 border border-slate-200 rounded-lg font-bold text-slate-900 tabular-nums text-sm"
               />
-              <button
-                type="button"
-                onClick={() => onChange({ estimatedDistanceKm: Math.min(5000, metrics.distanceKm + 10) })}
-                className="w-8 h-8 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-center"
-              >
-                +
-              </button>
             </div>
           </div>
 
@@ -427,30 +388,13 @@ export const JourneyDetailsForm: React.FC<JourneyDetailsFormProps> = ({
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => onChange({ estimatedHours: Math.max(1, metrics.hours - 1) })}
-                className="w-8 h-8 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-center"
-              >
-                -
-              </button>
               <input
-                type="number"
-                min={1}
-                max={240}
-                value={metrics.hours}
-                onChange={(e) =>
-                  onChange({ estimatedHours: Math.max(1, Math.min(240, Number(e.target.value) || 1)) })
-                }
-                className="w-16 text-center py-1.5 bg-white border border-slate-300 rounded-lg font-bold text-slate-900 tabular-nums text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                type="text"
+                aria-label="Calculated trip hours"
+                value={draft.distanceSource === 'Google Maps Routes API' ? `${draft.estimatedHours ?? ''} Hrs` : isCalculatingDistance ? 'Calculating...' : 'Enter route'}
+                readOnly
+                className="w-28 text-center py-1.5 bg-slate-100 border border-slate-200 rounded-lg font-bold text-slate-900 tabular-nums text-sm"
               />
-              <button
-                type="button"
-                onClick={() => onChange({ estimatedHours: Math.min(240, metrics.hours + 1) })}
-                className="w-8 h-8 rounded-lg bg-white border border-slate-300 font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-center"
-              >
-                +
-              </button>
             </div>
           </div>
         </div>

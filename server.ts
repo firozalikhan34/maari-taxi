@@ -16,7 +16,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const configuredDriverCommission = Number(process.env.DRIVER_COMMISSION_PERCENT ?? 15);
 const DRIVER_COMMISSION_PERCENT = Math.min(100, Math.max(0, Number.isFinite(configuredDriverCommission) ? configuredDriverCommission : 15));
-const DOCUMENT_KINDS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'] as const;
+const DOCUMENT_KINDS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance', 'carPhoto1', 'carPhoto2', 'carPhoto3'] as const;
 type DocumentKind = typeof DOCUMENT_KINDS[number];
 const REQUIRED_DOCUMENT_KINDS: DocumentKind[] = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'];
 
@@ -27,12 +27,12 @@ function decodeDriverDocuments(input: unknown): Array<{ kind: DocumentKind; mime
     if (!dataUrl) return [];
     if (typeof dataUrl !== 'string') throw new Error(`Invalid ${kind} document.`);
     const match = /^data:(image\/jpeg|image\/png|application\/pdf);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-    if (!match || (kind === 'profilePhoto' && match[1] === 'application/pdf')) throw new Error(`Invalid ${kind} file type.`);
+    if (!match || ((kind === 'profilePhoto' || kind.startsWith('carPhoto')) && match[1] === 'application/pdf')) throw new Error(`Invalid ${kind} file type.`);
     const bytes = Buffer.from(match[2], 'base64');
     const valid = match[1] === 'image/jpeg' ? bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
       : match[1] === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
       : bytes.subarray(0, 5).toString() === '%PDF-';
-    if (!valid || bytes.length < 100 || bytes.length > 450_000) throw new Error(`${kind} must be a valid file under 450 KB.`);
+    if (!valid || bytes.length < 100 || bytes.length > 2 * 1024 * 1024) throw new Error(`${kind} must be a valid file of 2 MB or less.`);
     return [{ kind, mime: match[1], bytes }];
   });
 }
@@ -751,7 +751,7 @@ const paymentQuoteFields = (body: Record<string, unknown>) => ({
 });
 
 function signDistanceQuote(body: Record<string, unknown>, km: number, hours: number): string {
-  const payload = Buffer.from(JSON.stringify({ ...paymentQuoteFields(body), km, hours, exp: Date.now() + 15 * 60_000 })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ ...paymentQuoteFields(body), km, hours, provider: 'google_routes', exp: Date.now() + 15 * 60_000 })).toString('base64url');
   const signature = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${signature}`;
 }
@@ -763,7 +763,7 @@ function readDistanceQuote(token: string, body: Record<string, unknown>): { km: 
   if (!timingSafeStringMatch(expected, signature)) return null;
   try {
     const quote = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
-    if (Number(quote.exp) < Date.now() || Number(quote.exp) > Date.now() + 15 * 60_000) return null;
+    if (Number(quote.exp) < Date.now() || Number(quote.exp) > Date.now() + 15 * 60_000 || quote.provider !== 'google_routes') return null;
     for (const [key, value] of Object.entries(paymentQuoteFields(body))) if (quote[key] !== value) return null;
     const km = Number(quote.km), hours = Number(quote.hours);
     return Number.isInteger(km) && km > 0 && km <= 10000 && Number.isInteger(hours) && hours > 0 && hours <= 720 ? { km, hours } : null;
@@ -866,7 +866,7 @@ async function startServer() {
     }
     next();
   });
-  app.use(express.json({ limit: '4mb', verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
+  app.use(express.json({ limit: '24mb', verify: (req, _res, buffer) => { (req as Request & { rawBody?: Buffer }).rawBody = Buffer.from(buffer); } }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, engine: 'node-sqlite', timestamp: new Date().toISOString() });
@@ -973,7 +973,43 @@ async function startServer() {
     res.json({ code, discount });
   });
 
-  // Distance & Travel Duration API (Google Routes API primary + OSRM / Corridor fallback)
+  // Keep the Google key on the server; the customer app only receives predictions.
+  app.post('/api/places/autocomplete', async (req, res) => {
+    const input = String(req.body?.input || '').trim().slice(0, 160);
+    const sessionToken = String(req.body?.sessionToken || '');
+    const key = process.env.GOOGLE_MAPS_API_KEY?.trim();
+    if (!key) return void res.status(503).json({ error: 'Google address search is not configured. Enter the address manually.' });
+    if (input.length < 3 || !/^[a-f0-9-]{36}$/i.test(sessionToken)) return void res.status(400).json({ error: 'Enter at least three address characters.' });
+    try {
+      const placesBase = process.env.NODE_ENV === 'test' && process.env.GOOGLE_PLACES_TEST_BASE_URL ? process.env.GOOGLE_PLACES_TEST_BASE_URL : 'https://places.googleapis.com/v1';
+      const response = await fetch(`${placesBase}/places:autocomplete`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'suggestions.placePrediction.placeId,suggestions.placePrediction.text.text' },
+        body: JSON.stringify({ input, sessionToken, includedRegionCodes: ['in'], languageCode: 'en', ...(req.body?.cityOnly === true ? { includedPrimaryTypes: ['(cities)'] } : {}) }),
+      });
+      const data = await response.json() as { suggestions?: Array<{ placePrediction?: { placeId?: string; text?: { text?: string } } }>; error?: { message?: string } };
+      if (!response.ok) return void res.status(response.status === 429 ? 429 : 502).json({ error: 'Google address search is unavailable. Enter the address manually.', quotaExceeded: response.status === 429 });
+      res.json({ predictions: (data.suggestions || []).flatMap((item) => item.placePrediction?.placeId && item.placePrediction.text?.text ? [{ placeId: item.placePrediction.placeId, description: item.placePrediction.text.text }] : []).slice(0, 5) });
+    } catch { res.status(502).json({ error: 'Google address search is unavailable. Enter the address manually.' }); }
+  });
+
+  app.post('/api/places/details', async (req, res) => {
+    const placeId = String(req.body?.placeId || '');
+    const sessionToken = String(req.body?.sessionToken || '');
+    const key = process.env.GOOGLE_MAPS_API_KEY?.trim();
+    if (!key) return void res.status(503).json({ error: 'Google address search is not configured.' });
+    if (!/^[A-Za-z0-9_-]{3,200}$/.test(placeId) || !/^[a-f0-9-]{36}$/i.test(sessionToken)) return void res.status(400).json({ error: 'Invalid address selection.' });
+    try {
+      const placesBase = process.env.NODE_ENV === 'test' && process.env.GOOGLE_PLACES_TEST_BASE_URL ? process.env.GOOGLE_PLACES_TEST_BASE_URL : 'https://places.googleapis.com/v1';
+      const response = await fetch(`${placesBase}/places/${encodeURIComponent(placeId)}?sessionToken=${encodeURIComponent(sessionToken)}`, {
+        headers: { 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'formattedAddress' },
+      });
+      const data = await response.json() as { formattedAddress?: string };
+      if (!response.ok || !data.formattedAddress) return void res.status(502).json({ error: 'Could not load the selected address.' });
+      res.json({ address: data.formattedAddress });
+    } catch { res.status(502).json({ error: 'Could not load the selected address.' }); }
+  });
+
+  // Distance & Travel Duration API. Only Google Routes estimates can become booking quotes.
   app.post('/api/distance', async (req, res) => {
     try {
       const body = req.body || {};
@@ -991,6 +1027,9 @@ async function startServer() {
       const pickupAddress = sanitizeLoc(body.pickupAddress);
       let destinationCity = sanitizeLoc(body.destinationCity);
       const destinationAddress = sanitizeLoc(body.destinationAddress);
+      if (!pickupCity || !pickupAddress || !destinationAddress || (category !== 'local' && !destinationCity)) {
+        return void res.status(400).json({ error: 'Enter complete pickup and drop addresses before calculating the fare.' });
+      }
 
       if (category === 'local' && !destinationCity) {
         destinationCity = pickupCity;
@@ -1014,27 +1053,29 @@ async function startServer() {
         }
       }
 
-      const originQuery = pickupAddress
-        ? `${pickupAddress}, ${pickupCity}, India`
-        : `${pickupCity}, India`;
+      const routeAddress = (address: string, city: string) => {
+        const withCity = address.toLowerCase().includes(city.toLowerCase()) ? address : `${address}, ${city}`;
+        return /\bIndia\s*$/i.test(withCity) ? withCity : `${withCity}, India`;
+      };
+      const originQuery = routeAddress(pickupAddress, pickupCity);
       const destBase = destinationCity || pickupCity;
-      const destQuery = destinationAddress
-        ? `${destinationAddress}, ${destBase}, India`
-        : `${destBase}, India`;
+      const destQuery = routeAddress(destinationAddress, destBase);
 
       let oneWayKm = 0;
       let oneWayMinutes = 0;
-      let provider: 'google_routes' | 'osrm' | 'estimated_corridor' = 'estimated_corridor';
-      let providerLabel = 'Estimated Road Corridor';
+      const provider = 'google_routes';
+      const providerLabel = 'Google Maps Routes API';
       let quotaExceeded = false;
 
       // 1. Primary: Google Maps Platform Routes API (v2:computeRoutes)
-      const gmpKey = (process.env.GOOGLE_MAPS_API_KEY || process.env.VITE_GOOGLE_MAPS_API_KEY || '').trim();
+      const gmpKey = (process.env.GOOGLE_MAPS_API_KEY || '').trim();
+      if (!gmpKey) return void res.status(503).json({ error: 'Google route calculation is not configured. Please contact support.' });
       if (gmpKey) {
         try {
           const controller = new AbortController();
           const timeoutId = setTimeout(() => controller.abort(), 6500);
-          const gResp = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+          const routesUrl = process.env.NODE_ENV === 'test' && process.env.GOOGLE_ROUTES_TEST_URL ? process.env.GOOGLE_ROUTES_TEST_URL : 'https://routes.googleapis.com/directions/v2:computeRoutes';
+          const gResp = await fetch(routesUrl, {
             method: 'POST',
             signal: controller.signal,
             headers: {
@@ -1059,154 +1100,21 @@ async function startServer() {
             routes?: Array<{ distanceMeters?: number; duration?: string }>;
             error?: { status?: string; message?: string };
           };
+          const firstRoute = gData.routes?.[0];
 
           if (gResp.status === 429 || gData?.error?.status === 'RESOURCE_EXHAUSTED') {
             quotaExceeded = true;
-          } else if (gResp.ok && gData.routes?.[0]?.distanceMeters) {
-            oneWayKm = Math.max(2, Math.round(Number(gData.routes[0].distanceMeters) / 1000));
-            const durSec = parseInt(String(gData.routes[0].duration || '3600s').replace(/s$/, ''), 10) || 3600;
-            oneWayMinutes = Math.max(15, Math.round(durSec / 60));
-            provider = 'google_routes';
-            providerLabel = 'Google Maps Routes API';
+          } else if (gResp.ok && Number(firstRoute?.distanceMeters) > 0 && /^\d+(?:\.\d+)?s$/.test(String(firstRoute?.duration || ''))) {
+            oneWayKm = Math.max(1, Math.ceil(Number(firstRoute?.distanceMeters) / 1000));
+            const durSec = Number(String(firstRoute?.duration).replace(/s$/, ''));
+            oneWayMinutes = Math.max(1, Math.ceil(durSec / 60));
           }
         } catch (err) {
-          console.warn('Google Routes API call fallback:', err instanceof Error ? err.message : err);
+          console.warn('Google Routes API request failed:', err instanceof Error ? err.message : err);
         }
       }
 
-      // 2. Secondary: OpenStreetMap Nominatim + OSRM Driving Route
-      if (oneWayKm <= 0) {
-        try {
-          const geocode = async (q: string): Promise<{ lat: number; lon: number } | null> => {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 3500);
-            try {
-              const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=${encodeURIComponent(q)}`;
-              const r = await fetch(url, {
-                signal: ctrl.signal,
-                headers: { 'User-Agent': 'MaariGadiCabPlatform/1.0' },
-              });
-              clearTimeout(tid);
-              if (!r.ok) return null;
-              const arr = (await r.json()) as Array<{ lat?: string; lon?: string }>;
-              if (arr?.[0]?.lat && arr?.[0]?.lon) {
-                return { lat: Number(arr[0].lat), lon: Number(arr[0].lon) };
-              }
-              return null;
-            } catch {
-              clearTimeout(tid);
-              return null;
-            }
-          };
-
-          let [origCoord, destCoord] = await Promise.all([geocode(originQuery), geocode(destQuery)]);
-          if (!origCoord && pickupAddress) origCoord = await geocode(`${pickupCity}, India`);
-          if (!destCoord && destinationAddress) destCoord = await geocode(`${destBase}, India`);
-
-          if (origCoord && destCoord) {
-            const osrmCtrl = new AbortController();
-            const osrmTid = setTimeout(() => osrmCtrl.abort(), 4000);
-            try {
-              const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${origCoord.lon},${origCoord.lat};${destCoord.lon},${destCoord.lat}?overview=false`;
-              const oResp = await fetch(osrmUrl, { signal: osrmCtrl.signal });
-              clearTimeout(osrmTid);
-              if (oResp.ok) {
-                const oData = (await oResp.json()) as {
-                  routes?: Array<{ distance?: number; duration?: number }>;
-                };
-                if (oData.routes?.[0]?.distance) {
-                  oneWayKm = Math.max(2, Math.round(Number(oData.routes[0].distance) / 1000));
-                  oneWayMinutes = Math.max(15, Math.round(Number(oData.routes[0].duration || 1800) / 60));
-                  provider = 'osrm';
-                  providerLabel = 'Open Road Routing API';
-                }
-              }
-            } catch {
-              clearTimeout(osrmTid);
-            }
-
-            // Haversine road-factor fallback using resolved coordinates
-            if (oneWayKm <= 0) {
-              const toRad = (deg: number) => (deg * Math.PI) / 180;
-              const R = 6371;
-              const dLat = toRad(destCoord.lat - origCoord.lat);
-              const dLon = toRad(destCoord.lon - origCoord.lon);
-              const a =
-                Math.sin(dLat / 2) ** 2 +
-                Math.cos(toRad(origCoord.lat)) * Math.cos(toRad(destCoord.lat)) * Math.sin(dLon / 2) ** 2;
-              const straightKm = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-              oneWayKm = Math.max(category === 'local' ? 12 : 20, Math.round(straightKm * 1.3));
-              oneWayMinutes = Math.max(20, Math.round((oneWayKm / 48) * 60));
-              provider = 'estimated_corridor';
-              providerLabel = 'Geocoded Road Distance';
-            }
-          }
-        } catch (err) {
-          console.warn('OSM/OSRM fallback:', err);
-        }
-      }
-
-      // 3. Offline Corridor & Address Coordinate Matrix Fallback
-      if (oneWayKm <= 0) {
-        const CITY_COORDS: Record<string, [number, number]> = {
-          mumbai: [19.076, 72.8777],
-          pune: [18.5204, 73.8567],
-          delhi: [28.6139, 77.209],
-          agra: [27.1767, 78.0081],
-          jaipur: [26.9124, 75.7873],
-          udaipur: [24.5854, 73.7125],
-          bengaluru: [12.9716, 77.5946],
-          mysuru: [12.2958, 76.6394],
-          ahmedabad: [23.0225, 72.5714],
-          vadodara: [22.3072, 73.1812],
-          surat: [21.1702, 72.8311],
-          hyderabad: [17.385, 78.4867],
-          chennai: [13.0827, 80.2707],
-          goa: [15.2993, 74.124],
-          chandigarh: [30.7333, 76.7794],
-          shimla: [31.1048, 77.1734],
-          indore: [22.7196, 75.8577],
-          bhopal: [23.2599, 77.4126],
-          kolkata: [22.5726, 88.3639],
-          lucknow: [26.8467, 80.9462],
-        };
-
-        const findCoord = (text: string): [number, number] | null => {
-          const low = text.toLowerCase();
-          for (const [k, coords] of Object.entries(CITY_COORDS)) {
-            if (low.includes(k)) return coords;
-          }
-          return null;
-        };
-
-        const c1 = findCoord(pickupCity);
-        const c2 = findCoord(destBase);
-
-        if (category === 'local') {
-          const pkgKm = tripType === 'local-4hr-40km' ? 22 : tripType === 'local-12hr-120km' ? 48 : 34;
-          const addrFactor = (pickupAddress.length + destinationAddress.length) % 18;
-          oneWayKm = destinationAddress ? Math.max(8, 12 + addrFactor) : pkgKm;
-          oneWayMinutes = Math.max(30, Math.round((oneWayKm / 26) * 60));
-        } else if (category === 'airport') {
-          const addrOffset = (pickupAddress.length + destinationAddress.length) % 16;
-          oneWayKm = Math.max(18, 28 + addrOffset);
-          oneWayMinutes = Math.max(35, Math.round((oneWayKm / 32) * 60));
-        } else if (c1 && c2 && (c1[0] !== c2[0] || c1[1] !== c2[1])) {
-          const toRad = (deg: number) => (deg * Math.PI) / 180;
-          const dLat = toRad(c2[0] - c1[0]);
-          const dLon = toRad(c2[1] - c1[1]);
-          const a =
-            Math.sin(dLat / 2) ** 2 +
-            Math.cos(toRad(c1[0])) * Math.cos(toRad(c2[0])) * Math.sin(dLon / 2) ** 2;
-          const straightKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-          const addrDelta = ((pickupAddress.length + destinationAddress.length) % 11) - 4;
-          oneWayKm = Math.max(25, Math.round(straightKm * 1.28 + addrDelta));
-          oneWayMinutes = Math.max(45, Math.round((oneWayKm / 54) * 60));
-        } else {
-          oneWayKm = 160;
-          oneWayMinutes = 220;
-        }
-      }
+      if (oneWayKm <= 0) return void res.status(quotaExceeded ? 429 : 502).json({ error: quotaExceeded ? 'Google Maps quota is exhausted. Please try again later.' : 'Google Maps could not calculate this route. Check both addresses or use a nearby landmark.', quotaExceeded });
 
       const oneWayHours = Math.max(1, Math.ceil(oneWayMinutes / 60));
       let distanceKm = oneWayKm;
@@ -1327,7 +1235,7 @@ async function startServer() {
       if (whatsappOtpEnabled()) setWhatsAppConsent('driver', mobileDigits, Boolean(body.whatsappOptIn));
       res.status(201).json({ driver: mapDriverRow(created) });
     } catch (err) {
-      const badInput = err instanceof Error && /document|file type|450 KB/i.test(err.message);
+      const badInput = err instanceof Error && /document|file type|2 MB/i.test(err.message);
       if (!badInput) console.error('Driver registration error:', err);
       res.status(badInput ? 400 : 500).json({ error: badInput && err instanceof Error ? err.message : 'Failed to submit driver registration.' });
     }
@@ -1737,8 +1645,8 @@ async function startServer() {
         res.status(503).json({ error: 'Online payment is not configured yet.' });
         return;
       }
-      const distanceQuote = paymentMethod === 'online' ? readDistanceQuote(String(body.distanceQuoteToken || ''), body) : null;
-      if (paymentMethod === 'online' && !distanceQuote) {
+      const distanceQuote = readDistanceQuote(String(body.distanceQuoteToken || ''), body);
+      if (!distanceQuote) {
         res.status(400).json({ error: 'Route quote expired. Please review your route and try again.' });
         return;
       }
@@ -1756,31 +1664,8 @@ async function startServer() {
       const category = ['outstation', 'local', 'airport'].includes(rawCategory) ? rawCategory : 'outstation';
       const tripType = String(body.tripType || (category === 'local' ? 'local-8hr-80km' : category === 'airport' ? 'to-airport' : 'one-way'));
 
-      let defaultKm = 160;
-      let defaultHours = 4;
-      if (category === 'airport') {
-        defaultKm = 35;
-        defaultHours = 2;
-      } else if (category === 'local') {
-        if (tripType === 'local-4hr-40km') {
-          defaultKm = 40;
-          defaultHours = 4;
-        } else if (tripType === 'local-12hr-120km') {
-          defaultKm = 120;
-          defaultHours = 12;
-        } else {
-          defaultKm = 80;
-          defaultHours = 8;
-        }
-      } else {
-        defaultKm = tripType === 'round-trip' ? 320 : 160;
-        defaultHours = tripType === 'round-trip' ? 12 : 4;
-      }
-
-      const rawDist = Number(body.estimatedDistanceKm);
-      const rawHrs = Number(body.estimatedHours);
-      const distanceKm = distanceQuote?.km ?? (Number.isFinite(rawDist) && rawDist > 0 ? Math.min(10000, Math.round(rawDist)) : defaultKm);
-      const estimatedHours = distanceQuote?.hours ?? (Number.isFinite(rawHrs) && rawHrs > 0 ? Math.min(720, Math.round(rawHrs)) : defaultHours);
+      const distanceKm = distanceQuote.km;
+      const estimatedHours = distanceQuote.hours;
 
       const ruleRow = db
         .prepare('SELECT * FROM fare_rules WHERE vehicle_type_id = ? AND ride_category = ? AND is_active = 1 LIMIT 1')
@@ -2296,10 +2181,17 @@ async function startServer() {
       const city = String(body.city || '').trim();
       const address = String(body.address || '').trim();
       const experienceYears = Math.max(0, Math.min(60, Number(body.experienceYears || 2)));
-      const approvalStatus = ['pending', 'declined'].includes(String(body.approvalStatus))
-        ? String(body.approvalStatus)
-        : 'pending';
       const badgeNumber = String(body.badgeNumber || `CH-${city.slice(0, 2).toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`).trim();
+      const documents = body.documents === undefined ? [] : decodeDriverDocuments(body.documents);
+      if (body.documents !== undefined && REQUIRED_DOCUMENT_KINDS.some((kind) => !documents.some((doc) => doc.kind === kind))) {
+        res.status(400).json({ error: 'Driver photo, driving licence, Aadhaar, RC and insurance files are required.' });
+        return;
+      }
+      const allRequiredDocuments = REQUIRED_DOCUMENT_KINDS.every((kind) => documents.some((doc) => doc.kind === kind));
+      const requestedStatus = String(body.approvalStatus);
+      const approvalStatus = requestedStatus === 'approved' && allRequiredDocuments
+        ? 'approved'
+        : ['pending', 'declined'].includes(requestedStatus) ? requestedStatus : 'pending';
 
       if (!fullName || mobileDigits.length !== 10 || !dlNumber || !vehicleRegNumber || !password || password.length < 6) {
         res.status(400).json({ error: 'Name, 10-digit mobile, 6+ char password, DL number, and vehicle reg number are required.' });
@@ -2316,6 +2208,8 @@ async function startServer() {
       const id = `DRV-${crypto.randomBytes(8).toString('hex')}`;
       const passwordHash = hashPassword(password);
 
+      db.exec('BEGIN');
+      try {
       db.prepare(`
         INSERT INTO drivers (
           id, full_name, mobile, email, password_hash, dl_number, vehicle_category,
@@ -2336,21 +2230,27 @@ async function startServer() {
         experienceYears,
         0,
         badgeNumber,
-        JSON.stringify(
-          body.documentsUploaded || { profilePhoto: false, drivingLicence: false, vehicleRc: false, insurance: false }
-        ),
+        JSON.stringify(Object.fromEntries(DOCUMENT_KINDS.map((kind) => [kind, documents.some((doc) => doc.kind === kind)]))),
         approvalStatus,
         String(body.statusNote || (approvalStatus === 'approved' ? 'Created & approved by Admin.' : 'Created by Admin.')),
         approvalStatus === 'approved' ? 1 : 0,
         now,
         now
       );
+      const saveDocument = db.prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?)');
+      for (const doc of documents) saveDocument.run(id, doc.kind, doc.mime, doc.bytes, now);
+      db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
 
       const created = db.prepare('SELECT * FROM drivers WHERE id = ?').get(id) as Record<string, unknown>;
       res.status(201).json({ driver: mapDriverRow(created) });
     } catch (err) {
-      console.error('Admin create driver error:', err);
-      res.status(500).json({ error: 'Failed to create driver.' });
+      const badInput = err instanceof Error && /document|file type|2 MB/i.test(err.message);
+      if (!badInput) console.error('Admin create driver error:', err);
+      res.status(badInput ? 400 : 500).json({ error: badInput && err instanceof Error ? err.message : 'Failed to create driver.' });
     }
   });
 

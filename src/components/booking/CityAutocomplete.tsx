@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MapPin, Plane, Building2, ChevronDown } from 'lucide-react';
 import { useBooking } from '../../context/BookingContext';
+import { publicApi } from '../../services/api';
 
 interface CityAutocompleteProps {
   label: string;
@@ -24,11 +25,47 @@ export const CityAutocomplete: React.FC<CityAutocompleteProps> = ({
   const { cities } = useBooking();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState(value);
+  const [googlePredictions, setGooglePredictions] = useState<Array<{ placeId: string; description: string }>>([]);
+  const [googleLoading, setGoogleLoading] = useState(false);
+  const googleSession = useRef(crypto.randomUUID());
+  const requestId = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setQuery(value);
   }, [value]);
+
+  useEffect(() => {
+    if (!isOpen || query.trim().length < 3) {
+      setGooglePredictions([]);
+      setGoogleLoading(false);
+      return;
+    }
+    const current = ++requestId.current;
+    const timer = window.setTimeout(async () => {
+      setGoogleLoading(true);
+      try {
+        const result = await publicApi.autocompletePlace(query.trim(), googleSession.current, !isAirport);
+        if (current === requestId.current) setGooglePredictions(result.predictions);
+      } catch {
+        if (current === requestId.current) setGooglePredictions([]);
+      } finally {
+        if (current === requestId.current) setGoogleLoading(false);
+      }
+    }, 350);
+    return () => { window.clearTimeout(timer); requestId.current++; };
+  }, [isOpen, isAirport, query]);
+
+  const selectGoogle = (placeId: string, description: string) => {
+    const selectedName = description.split(',')[0].trim();
+    setQuery(selectedName);
+    onChange(selectedName);
+    setIsOpen(false);
+    setGooglePredictions([]);
+    void publicApi.getPlaceDetails(placeId, googleSession.current).catch(() => {}).finally(() => {
+      googleSession.current = crypto.randomUUID();
+    });
+  };
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -99,6 +136,12 @@ export const CityAutocomplete: React.FC<CityAutocompleteProps> = ({
               : 'bg-white border-slate-200 text-slate-900'
           }`}
         >
+          {(googlePredictions.length > 0 || googleLoading) && <div className={`border-b ${isDark ? 'border-slate-700' : 'border-slate-200'}`}>
+            <div className={`px-3 py-1.5 text-[11px] font-semibold uppercase ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>Google city suggestions</div>
+            {googleLoading && <div className="px-3 py-2 text-xs text-slate-500">Searching Google Maps...</div>}
+            {!googleLoading && googlePredictions.map((place) => <button key={place.placeId} type="button" onClick={() => selectGoogle(place.placeId, place.description)} className={`block w-full text-left px-3 py-2 text-xs ${isDark ? 'hover:bg-slate-800' : 'hover:bg-amber-50'}`}>{place.description}</button>)}
+            <div className={`px-3 py-1 text-right text-[10px] font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`} translate="no">Google Maps</div>
+          </div>}
           <div
             className={`px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider border-b ${
               isDark

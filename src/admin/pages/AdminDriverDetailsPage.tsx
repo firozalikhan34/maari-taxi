@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom';
 import { DriverApprovalStatus, DriverDocumentKind, DriverRecord } from '../../types';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { adminApi, AdminAuthError } from '../services/adminApi';
+import { CAR_PHOTOS } from '../../utils/driverDocuments';
 
 const DOCUMENTS: { kind: DriverDocumentKind; label: string }[] = [
   { kind: 'profilePhoto', label: 'Profile photo' },
@@ -108,7 +109,7 @@ export const AdminDriverDetailsPage: React.FC = () => {
     </div>
   );
 
-  const selectedLabel = DOCUMENTS.find(({ kind }) => kind === selectedDocument)?.label;
+  const selectedLabel = [...DOCUMENTS, ...CAR_PHOTOS].find(({ kind }) => kind === selectedDocument)?.label;
   const uploadedCount = DOCUMENTS.filter(({ kind }) => driver.documentsUploaded?.[kind]).length;
 
   return (
@@ -159,6 +160,17 @@ export const AdminDriverDetailsPage: React.FC = () => {
             const uploaded = Boolean(driver.documentsUploaded?.[kind]);
             return <div key={kind} className="rounded-xl border border-slate-200 bg-slate-50 p-4 flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-3"><FileText className={`h-5 w-5 shrink-0 ${uploaded ? 'text-emerald-600' : 'text-slate-400'}`} /><div><p className="text-sm font-bold text-slate-900">{label}</p><p className={`text-xs ${uploaded ? 'text-emerald-700' : 'text-slate-500'}`}>{uploaded ? 'Uploaded' : 'Missing'}</p></div></div>
+              {uploaded && <button type="button" onClick={() => void viewDocument(kind)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:border-amber-400">View</button>}
+            </div>;
+          })}
+        </div>
+
+        <h3 className="mb-3 mt-6 text-sm font-extrabold text-slate-900">Car photos</h3>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {CAR_PHOTOS.map(({ kind, label }) => {
+            const uploaded = Boolean(driver.documentsUploaded?.[kind]);
+            return <div key={kind} className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div><p className="text-sm font-bold text-slate-900">{label}</p><p className={`text-xs ${uploaded ? 'text-emerald-700' : 'text-slate-500'}`}>{uploaded ? 'Uploaded' : 'Not added'}</p></div>
               {uploaded && <button type="button" onClick={() => void viewDocument(kind)} className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:border-amber-400">View</button>}
             </div>;
           })}

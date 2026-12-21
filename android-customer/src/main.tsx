@@ -11,6 +11,7 @@ import { MyBookingsPage } from '../../src/pages/MyBookingsPage';
 import { BookingDetailsPage } from '../../src/pages/BookingDetailsPage';
 import { ProfilePage } from '../../src/pages/ProfilePage';
 import { LoginPage } from '../../src/pages/LoginPage';
+import { PrivacyPolicyPage, TermsAndConditionsPage, ReturnRefundPolicyPage } from '../../src/pages/LegalPages';
 import './style.css';
 
 declare global {
@@ -39,6 +40,9 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/bookings/:id" element={<CustomerLayout><BookingDetailsPage /></CustomerLayout>} />
         <Route path="/profile" element={<CustomerLayout><ProfilePage /></CustomerLayout>} />
         <Route path="/login" element={<CustomerLayout><LoginPage /></CustomerLayout>} />
+        <Route path="/privacy-policy" element={<CustomerLayout><PrivacyPolicyPage /></CustomerLayout>} />
+        <Route path="/terms-and-conditions" element={<CustomerLayout><TermsAndConditionsPage /></CustomerLayout>} />
+        <Route path="/return-refund-policy" element={<CustomerLayout><ReturnRefundPolicyPage /></CustomerLayout>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </HashRouter>

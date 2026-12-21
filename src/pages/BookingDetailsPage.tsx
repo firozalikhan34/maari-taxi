@@ -20,11 +20,13 @@ import {
 import { useBooking } from '../context/BookingContext';
 import { openRazorpayCheckout } from '../services/razorpayCheckout';
 import { publicApi } from '../services/api';
+import { useSiteSettings } from '../context/useSiteSettings';
 
 export const BookingDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const location = useLocation();
+  const settings = useSiteSettings();
   const { getBookingById, cancelBooking, syncBooking, refreshBookings } = useBooking();
   const [isPaying, setIsPaying] = useState(false);
   const [paymentError, setPaymentError] = useState<string>((location.state as { paymentError?: string } | null)?.paymentError || '');
@@ -413,7 +415,7 @@ export const BookingDetailsPage: React.FC = () => {
         {/* Actions: Cancel Booking & Support */}
         <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3">
           <a
-            href="tel:18002094234"
+            href={`tel:${settings.phone.replace(/[^+0-9]/g, '')}`}
             className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
           >
             <PhoneCall className="w-3.5 h-3.5 text-amber-400" />
@@ -430,6 +432,11 @@ export const BookingDetailsPage: React.FC = () => {
             </button>
           )}
         </div>
+        {booking.paymentMethod === 'online' && booking.status !== 'completed' && booking.status !== 'cancelled' && (
+          <p className="text-xs text-slate-600">
+            To cancel a paid online booking, call support with your booking ID. See our <Link to="/return-refund-policy" className="font-semibold text-amber-800 underline underline-offset-2">Return &amp; Refund Policy</Link>.
+          </p>
+        )}
       </div>
 
       {booking.status === 'completed' && booking.assignedDriver && <section className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3"><h2 className="text-lg font-bold">Rate your driver</h2>{booking.reviewRating ? <p className="text-sm">Your rating: {booking.reviewRating} / 5 {booking.reviewText && `· ${booking.reviewText}`}</p> : <><label className="block text-sm">Stars <select value={rating} onChange={(event) => setRating(Number(event.target.value))} className="ml-2 rounded border p-2">{[5,4,3,2,1].map((star) => <option key={star} value={star}>{star} / 5</option>)}</select></label><textarea value={review} onChange={(event) => setReview(event.target.value)} maxLength={1000} placeholder="Share your experience (optional)" className="w-full rounded-xl border border-slate-300 p-3 text-sm" />{reviewError && <p role="alert" className="text-sm text-rose-700">{reviewError}</p>}<button type="button" disabled={reviewBusy} onClick={handleReview} className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-bold disabled:opacity-50">Submit review</button></>}</section>}

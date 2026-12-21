@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   ArrowLeft, 
@@ -44,13 +44,14 @@ export const BookingPage: React.FC = () => {
   const initialStepParam = Number(searchParams.get('step') || '1');
   const clampedInitialStep =
     Number.isFinite(initialStepParam) && initialStepParam >= 1 && initialStepParam <= 5
-      ? initialStepParam
+      ? initialStepParam > 3 && draft.distanceSource !== 'Google Maps Routes API' ? 3 : initialStepParam
       : 1;
 
   // Current Step: 1 = Ride Type, 2 = Trip Type, 3 = Journey Details, 4 = Select Vehicle, 5 = Booking Summary
   const [currentStep, setCurrentStep] = useState<number>(clampedInitialStep);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isCheckingRoute, setIsCheckingRoute] = useState(false);
 
   const steps = [
     { num: 1, title: 'Ride Type', icon: Car },
@@ -65,47 +66,13 @@ export const BookingPage: React.FC = () => {
 
   const { distanceKm: estimatedDistanceKm, hours: estimatedHours } = resolveDraftMetrics(draft);
 
-  // Auto-calculate route distance when entering Vehicle step if not yet resolved via Distance API
-  useEffect(() => {
-    if (currentStep !== 4 || draft.distanceSource || !draft.pickupCity.trim()) return;
-    if (draft.category !== 'local' && !draft.destinationCity.trim()) return;
-    let active = true;
-    publicApi
-      .calculateDistance({
-        category: draft.category,
-        tripType: draft.tripType,
-        pickupCity: draft.pickupCity,
-        pickupAddress: draft.pickupAddress,
-        destinationCity: draft.destinationCity,
-        destinationAddress: draft.destinationAddress,
-        pickupDate: draft.pickupDate,
-        returnDate: draft.returnDate,
-      })
-      .then((res) => {
-        if (!active) return;
-        updateDraft({
-          estimatedDistanceKm: res.distanceKm,
-          estimatedHours: res.hours,
-          distanceSource: res.providerLabel,
-        });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [
-    currentStep,
-    draft.distanceSource,
-    draft.category,
-    draft.tripType,
-    draft.pickupCity,
-    draft.pickupAddress,
-    draft.destinationCity,
-    draft.destinationAddress,
-    draft.pickupDate,
-    draft.returnDate,
-    updateDraft,
-  ]);
+  const routeRequest = () => ({
+    category: draft.category, tripType: draft.tripType, pickupCity: draft.pickupCity,
+    pickupAddress: draft.pickupAddress, destinationCity: draft.destinationCity,
+    destinationAddress: draft.destinationAddress, pickupDate: draft.pickupDate, returnDate: draft.returnDate,
+  });
+  const latestRouteInput = useRef('');
+  latestRouteInput.current = JSON.stringify(routeRequest());
 
   // Calculate dynamic fare breakdown using Admin-configured fare rules
   if (!selectedVehicle) {
@@ -145,6 +112,8 @@ export const BookingPage: React.FC = () => {
       if (draft.category !== 'local' && !draft.destinationCity.trim()) {
         newErrors.destinationCity = 'Please enter your destination';
       }
+      if (!draft.pickupAddress.trim()) newErrors.pickupAddress = 'Please enter the exact pickup address or landmark';
+      if (!draft.destinationAddress.trim()) newErrors.destinationAddress = 'Please enter the exact drop address or landmark';
       if (!draft.pickupDate) {
         newErrors.pickupDate = 'Please select a pickup date';
       }
@@ -172,12 +141,26 @@ export const BookingPage: React.FC = () => {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleNext = () => {
-    if (validateStep(currentStep)) {
-      if (currentStep < 5) {
-        setCurrentStep((prev) => prev + 1);
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+  const handleNext = async () => {
+    if (!validateStep(currentStep)) return;
+    if (currentStep === 3) {
+      setIsCheckingRoute(true);
+      try {
+        const requestedInput = latestRouteInput.current;
+        const route = await publicApi.calculateDistance(routeRequest());
+        if (latestRouteInput.current !== requestedInput) {
+          setErrors({ route: 'Route changed while calculating. Please continue again.' });
+          return;
+        }
+        updateDraft({ estimatedDistanceKm: route.distanceKm, estimatedHours: route.hours, distanceSource: route.providerLabel });
+      } catch (error) {
+        setErrors({ route: error instanceof Error ? error.message : 'Google Maps could not calculate this route.' });
+        return;
+      } finally { setIsCheckingRoute(false); }
+    }
+    if (currentStep < 5) {
+      setCurrentStep((prev) => prev + 1);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -195,13 +178,9 @@ export const BookingPage: React.FC = () => {
       setIsSubmitting(true);
       let createdId = '';
       try {
-        const quote = paymentMethod === 'online' ? await publicApi.calculateDistance({
-          category: draft.category, tripType: draft.tripType, pickupCity: draft.pickupCity,
-          pickupAddress: draft.pickupAddress, destinationCity: draft.destinationCity,
-          destinationAddress: draft.destinationAddress, pickupDate: draft.pickupDate, returnDate: draft.returnDate,
-        }) : undefined;
-        if (paymentMethod === 'online' && !quote?.quoteToken) throw new Error('Could not verify route distance for online payment.');
-        if (quote) {
+        const quote = await publicApi.calculateDistance(routeRequest());
+        if (!quote.quoteToken) throw new Error('Could not verify the Google route. Please try again.');
+        {
           const freshFare = calculateDynamicFare({
             vehicle: selectedVehicle,
             rule: findMatchingFareRule(fareRules, selectedVehicle, draft.category),
@@ -215,7 +194,7 @@ export const BookingPage: React.FC = () => {
             return;
           }
         }
-        const created = await createBookingFromDraft(paymentMethod, quote, activeCoupon?.code);
+        const created = await createBookingFromDraft(paymentMethod, { distanceKm: quote.distanceKm, hours: quote.hours, quoteToken: quote.quoteToken }, activeCoupon?.code);
         if (created) {
           createdId = created.id;
           if (paymentMethod === 'cash') {
@@ -440,6 +419,7 @@ export const BookingPage: React.FC = () => {
       </div>
 
       {/* Navigation Buttons (for steps 1-4) */}
+      {currentStep === 3 && errors.route && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">{errors.route}</p>}
       {currentStep < 5 && (
         <div className="flex items-center justify-between gap-3 pt-3">
           <button
@@ -453,10 +433,11 @@ export const BookingPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleNext}
-            className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition-all shadow-md active:scale-[0.98] flex items-center gap-2 min-h-[44px]"
+            onClick={() => void handleNext()}
+            disabled={isCheckingRoute}
+            className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm transition-all shadow-md active:scale-[0.98] flex items-center gap-2 min-h-[44px] disabled:opacity-60"
           >
-            <span>Proceed to Step {currentStep + 1}</span>
+            <span>{isCheckingRoute ? 'Checking Google route...' : `Proceed to Step ${currentStep + 1}`}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>

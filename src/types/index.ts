@@ -105,12 +105,12 @@ export interface DistanceCalculationResult {
   distanceKm: number;
   hours: number;
   tripDays: number;
-  provider: 'google_routes' | 'osrm' | 'estimated_corridor';
+  provider: 'google_routes';
   providerLabel: string;
   originResolved: string;
   destinationResolved: string;
   quotaExceeded?: boolean;
-  quoteToken?: string;
+  quoteToken: string;
 }
 
 export interface BookingDraft {
@@ -222,7 +222,7 @@ export interface DriverApplication {
 
 export type DriverApprovalStatus = 'pending' | 'approved' | 'declined' | 'blocked';
 
-export type DriverDocumentKind = 'profilePhoto' | 'drivingLicence' | 'aadhaar' | 'vehicleRc' | 'insurance';
+export type DriverDocumentKind = 'profilePhoto' | 'drivingLicence' | 'aadhaar' | 'vehicleRc' | 'insurance' | 'carPhoto1' | 'carPhoto2' | 'carPhoto3';
 export type DriverDocumentUploads = Partial<Record<DriverDocumentKind, string>>;
 
 export interface DriverEarning {
@@ -269,6 +269,9 @@ export interface DriverRecord {
     aadhaar: boolean;
     vehicleRc: boolean;
     insurance: boolean;
+    carPhoto1: boolean;
+    carPhoto2: boolean;
+    carPhoto3: boolean;
   };
   approvalStatus: DriverApprovalStatus;
   statusNote?: string;

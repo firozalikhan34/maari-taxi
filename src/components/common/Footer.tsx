@@ -111,6 +111,12 @@ export const Footer: React.FC = () => {
           </div>
         </div>
 
+        <nav aria-label="Legal policies" className="border-t border-slate-800/80 py-5 flex flex-wrap gap-x-5 gap-y-2 text-[11px] font-semibold">
+          <Link to="/privacy-policy" className="text-slate-300 hover:text-amber-400 transition-colors">Privacy Policy</Link>
+          <Link to="/terms-and-conditions" className="text-slate-300 hover:text-amber-400 transition-colors">Terms &amp; Conditions</Link>
+          <Link to="/return-refund-policy" className="text-slate-300 hover:text-amber-400 transition-colors">Return &amp; Refund Policy</Link>
+        </nav>
+
         {/* Bottom bar */}
         <div className="pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-slate-500 text-[11px]">
           <div>

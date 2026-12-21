@@ -18,7 +18,7 @@ if ($path === '') {
     $path = '/';
 }
 
-const DRIVER_DOCUMENT_KINDS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'];
+const DRIVER_DOCUMENT_KINDS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance', 'carPhoto1', 'carPhoto2', 'carPhoto3'];
 const REQUIRED_DRIVER_DOCUMENTS = ['profilePhoto', 'drivingLicence', 'aadhaar', 'vehicleRc', 'insurance'];
 
 function driver_commission_percent(): float {
@@ -32,10 +32,10 @@ function decode_driver_documents($input): array {
     foreach (DRIVER_DOCUMENT_KINDS as $kind) {
         if (empty($input[$kind])) continue;
         $data = $input[$kind];
-        if (!is_string($data) || !preg_match('#^data:(image/jpeg|image/png|application/pdf);base64,([A-Za-z0-9+/=]+)$#D', $data, $m) || ($kind === 'profilePhoto' && $m[1] === 'application/pdf')) json_response(['error' => "Invalid {$kind} file type."], 400);
+        if (!is_string($data) || !preg_match('#^data:(image/jpeg|image/png|application/pdf);base64,([A-Za-z0-9+/=]+)$#D', $data, $m) || (($kind === 'profilePhoto' || str_starts_with($kind, 'carPhoto')) && $m[1] === 'application/pdf')) json_response(['error' => "Invalid {$kind} file type."], 400);
         $bytes = base64_decode($m[2], true);
         $valid = $m[1] === 'image/jpeg' ? str_starts_with($bytes ?: '', "\xFF\xD8\xFF") : ($m[1] === 'image/png' ? str_starts_with($bytes ?: '', "\x89PNG\r\n\x1A\n") : str_starts_with($bytes ?: '', '%PDF-'));
-        if (!$bytes || strlen($bytes) < 100 || strlen($bytes) > 450000 || !$valid) json_response(['error' => "{$kind} must be a valid file under 450 KB."], 400);
+        if (!$bytes || strlen($bytes) < 100 || strlen($bytes) > 2 * 1024 * 1024 || !$valid) json_response(['error' => "{$kind} must be a valid file of 2 MB or less."], 400);
         $result[$kind] = ['mime' => $m[1], 'bytes' => $bytes];
     }
     return $result;
@@ -421,6 +421,43 @@ try {
         json_response(['code' => $code, 'discount' => $discount]);
     }
 
+    if ($method === 'POST' && $path === '/places/autocomplete') {
+        $body = read_json_body();
+        $input = mb_substr(trim((string)($body['input'] ?? '')), 0, 160);
+        $sessionToken = (string)($body['sessionToken'] ?? '');
+        $key = trim((string)(getenv('GOOGLE_MAPS_API_KEY') ?: ''));
+        if ($key === '' || !function_exists('curl_init')) json_response(['error' => 'Google address search is not configured. Enter the address manually.'], 503);
+        if (mb_strlen($input) < 3 || !preg_match('/^[a-f0-9-]{36}$/iD', $sessionToken)) json_response(['error' => 'Enter at least three address characters.'], 400);
+        $ch = curl_init('https://places.googleapis.com/v1/places:autocomplete');
+        $placeRequest = ['input' => $input, 'sessionToken' => $sessionToken, 'includedRegionCodes' => ['in'], 'languageCode' => 'en'];
+        if (($body['cityOnly'] ?? false) === true) $placeRequest['includedPrimaryTypes'] = ['(cities)'];
+        curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 7, CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'X-Goog-Api-Key: ' . $key, 'X-Goog-FieldMask: suggestions.placePrediction.placeId,suggestions.placePrediction.text.text'], CURLOPT_POSTFIELDS => json_encode($placeRequest)]);
+        $raw = curl_exec($ch); $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE); curl_close($ch);
+        if ($raw === false || $status < 200 || $status >= 300) json_response(['error' => 'Google address search is unavailable. Enter the address manually.', 'quotaExceeded' => $status === 429], $status === 429 ? 429 : 502);
+        $data = json_decode((string)$raw, true) ?: [];
+        $predictions = [];
+        foreach (($data['suggestions'] ?? []) as $item) {
+            $place = $item['placePrediction'] ?? [];
+            if (!empty($place['placeId']) && !empty($place['text']['text'])) $predictions[] = ['placeId' => $place['placeId'], 'description' => $place['text']['text']];
+            if (count($predictions) >= 5) break;
+        }
+        json_response(['predictions' => $predictions]);
+    }
+
+    if ($method === 'POST' && $path === '/places/details') {
+        $body = read_json_body();
+        $placeId = (string)($body['placeId'] ?? ''); $sessionToken = (string)($body['sessionToken'] ?? '');
+        $key = trim((string)(getenv('GOOGLE_MAPS_API_KEY') ?: ''));
+        if ($key === '' || !function_exists('curl_init')) json_response(['error' => 'Google address search is not configured.'], 503);
+        if (!preg_match('/^[A-Za-z0-9_-]{3,200}$/D', $placeId) || !preg_match('/^[a-f0-9-]{36}$/iD', $sessionToken)) json_response(['error' => 'Invalid address selection.'], 400);
+        $ch = curl_init('https://places.googleapis.com/v1/places/' . rawurlencode($placeId) . '?sessionToken=' . rawurlencode($sessionToken));
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 7, CURLOPT_HTTPHEADER => ['X-Goog-Api-Key: ' . $key, 'X-Goog-FieldMask: formattedAddress']]);
+        $raw = curl_exec($ch); $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE); curl_close($ch);
+        $data = $raw !== false ? (json_decode((string)$raw, true) ?: []) : [];
+        if ($status < 200 || $status >= 300 || empty($data['formattedAddress'])) json_response(['error' => 'Could not load the selected address.'], 502);
+        json_response(['address' => $data['formattedAddress']]);
+    }
+
     if ($method === 'POST' && $path === '/distance') {
         $body = read_json_body();
         $sanitizeLoc = static fn($v): string => mb_substr(trim(preg_replace('/[\r\n\t]+/', ' ', (string)($v ?? ''))), 0, 160);
@@ -432,6 +469,7 @@ try {
         $pickupAddress = $sanitizeLoc($body['pickupAddress'] ?? '');
         $destinationCity = $sanitizeLoc($body['destinationCity'] ?? '');
         $destinationAddress = $sanitizeLoc($body['destinationAddress'] ?? '');
+        if ($pickupCity === '' || $pickupAddress === '' || $destinationAddress === '' || ($category !== 'local' && $destinationCity === '')) json_response(['error' => 'Enter complete pickup and drop addresses before calculating the fare.'], 400);
 
         if ($category === 'local' && $destinationCity === '') {
             $destinationCity = $pickupCity;
@@ -454,17 +492,22 @@ try {
             }
         }
 
-        $originQuery = $pickupAddress !== '' ? "{$pickupAddress}, {$pickupCity}, India" : "{$pickupCity}, India";
+        $routeAddress = static function (string $address, string $city): string {
+            $withCity = stripos($address, $city) !== false ? $address : "{$address}, {$city}";
+            return preg_match('/\bIndia\s*$/iD', $withCity) ? $withCity : "{$withCity}, India";
+        };
+        $originQuery = $routeAddress($pickupAddress, $pickupCity);
         $destBase = $destinationCity !== '' ? $destinationCity : $pickupCity;
-        $destQuery = $destinationAddress !== '' ? "{$destinationAddress}, {$destBase}, India" : "{$destBase}, India";
+        $destQuery = $routeAddress($destinationAddress, $destBase);
 
         $oneWayKm = 0;
         $oneWayMinutes = 0;
-        $provider = 'estimated_corridor';
-        $providerLabel = 'Estimated Road Corridor';
+        $provider = 'google_routes';
+        $providerLabel = 'Google Maps Routes API';
         $quotaExceeded = false;
 
-        $gmpKey = trim((string)(getenv('GOOGLE_MAPS_API_KEY') ?: getenv('VITE_GOOGLE_MAPS_API_KEY') ?: ''));
+        $gmpKey = trim((string)(getenv('GOOGLE_MAPS_API_KEY') ?: ''));
+        if ($gmpKey === '' || !function_exists('curl_init')) json_response(['error' => 'Google route calculation is not configured. Please contact support.'], 503);
         if ($gmpKey !== '' && function_exists('curl_init')) {
             $ch = curl_init('https://routes.googleapis.com/directions/v2:computeRoutes');
             curl_setopt_array($ch, [
@@ -494,109 +537,15 @@ try {
                 $gData = json_decode((string)$respRaw, true) ?: [];
                 if ($httpCode === 429 || (($gData['error']['status'] ?? '') === 'RESOURCE_EXHAUSTED')) {
                     $quotaExceeded = true;
-                } elseif ($httpCode >= 200 && $httpCode < 300 && !empty($gData['routes'][0]['distanceMeters'])) {
-                    $oneWayKm = max(2, (int)round((float)$gData['routes'][0]['distanceMeters'] / 1000));
-                    $durSec = (int)rtrim((string)($gData['routes'][0]['duration'] ?? '3600s'), 's') ?: 3600;
-                    $oneWayMinutes = max(15, (int)round($durSec / 60));
-                    $provider = 'google_routes';
-                    $providerLabel = 'Google Maps Routes API';
+                } elseif ($httpCode >= 200 && $httpCode < 300 && !empty($gData['routes'][0]['distanceMeters']) && preg_match('/^\d+(?:\.\d+)?s$/D', (string)($gData['routes'][0]['duration'] ?? ''))) {
+                    $oneWayKm = max(1, (int)ceil((float)$gData['routes'][0]['distanceMeters'] / 1000));
+                    $durSec = (float)rtrim((string)$gData['routes'][0]['duration'], 's');
+                    $oneWayMinutes = max(1, (int)ceil($durSec / 60));
                 }
             }
         }
 
-        if ($oneWayKm <= 0 && function_exists('curl_init')) {
-            $geocodeOsm = static function (string $query): ?array {
-                $ch = curl_init('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=in&q=' . rawurlencode($query));
-                curl_setopt_array($ch, [
-                    CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_TIMEOUT => 4,
-                    CURLOPT_USERAGENT => 'MaariGadiCabPlatform/1.0',
-                ]);
-                $raw = curl_exec($ch);
-                $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                curl_close($ch);
-                if ($raw === false || $code < 200 || $code >= 300) return null;
-                $arr = json_decode((string)$raw, true);
-                if (!empty($arr[0]['lat']) && !empty($arr[0]['lon'])) {
-                    return ['lat' => (float)$arr[0]['lat'], 'lon' => (float)$arr[0]['lon']];
-                }
-                return null;
-            };
-
-            $origCoord = $geocodeOsm($originQuery) ?: ($pickupAddress !== '' ? $geocodeOsm("{$pickupCity}, India") : null);
-            $destCoord = $geocodeOsm($destQuery) ?: ($destinationAddress !== '' ? $geocodeOsm("{$destBase}, India") : null);
-
-            if ($origCoord && $destCoord) {
-                $chOsrm = curl_init("https://router.project-osrm.org/route/v1/driving/{$origCoord['lon']},{$origCoord['lat']};{$destCoord['lon']},{$destCoord['lat']}?overview=false");
-                curl_setopt_array($chOsrm, [
-                    CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_TIMEOUT => 4,
-                ]);
-                $osrmRaw = curl_exec($chOsrm);
-                $osrmCode = (int)curl_getinfo($chOsrm, CURLINFO_HTTP_CODE);
-                curl_close($chOsrm);
-                if ($osrmRaw !== false && $osrmCode >= 200 && $osrmCode < 300) {
-                    $oData = json_decode((string)$osrmRaw, true);
-                    if (!empty($oData['routes'][0]['distance'])) {
-                        $oneWayKm = max(2, (int)round((float)$oData['routes'][0]['distance'] / 1000));
-                        $oneWayMinutes = max(15, (int)round((float)($oData['routes'][0]['duration'] ?? 1800) / 60));
-                        $provider = 'osrm';
-                        $providerLabel = 'Open Road Routing API';
-                    }
-                }
-                if ($oneWayKm <= 0) {
-                    $dLat = deg2rad($destCoord['lat'] - $origCoord['lat']);
-                    $dLon = deg2rad($destCoord['lon'] - $origCoord['lon']);
-                    $a = sin($dLat / 2) ** 2 + cos(deg2rad($origCoord['lat'])) * cos(deg2rad($destCoord['lat'])) * sin($dLon / 2) ** 2;
-                    $straightKm = 6371 * 2 * atan2(sqrt($a), sqrt(1 - $a));
-                    $oneWayKm = max($category === 'local' ? 12 : 20, (int)round($straightKm * 1.3));
-                    $oneWayMinutes = max(20, (int)round(($oneWayKm / 48) * 60));
-                    $providerLabel = 'Geocoded Road Distance';
-                }
-            }
-        }
-
-        if ($oneWayKm <= 0) {
-            $cityCoords = [
-                'mumbai' => [19.076, 72.8777], 'pune' => [18.5204, 73.8567], 'delhi' => [28.6139, 77.209],
-                'agra' => [27.1767, 78.0081], 'jaipur' => [26.9124, 75.7873], 'udaipur' => [24.5854, 73.7125],
-                'bengaluru' => [12.9716, 77.5946], 'mysuru' => [12.2958, 76.6394], 'ahmedabad' => [23.0225, 72.5714],
-                'vadodara' => [22.3072, 73.1812], 'surat' => [21.1702, 72.8311], 'hyderabad' => [17.385, 78.4867],
-                'chennai' => [13.0827, 80.2707], 'goa' => [15.2993, 74.124], 'chandigarh' => [30.7333, 76.7794],
-                'shimla' => [31.1048, 77.1734], 'indore' => [22.7196, 75.8577], 'bhopal' => [23.2599, 77.4126],
-                'kolkata' => [22.5726, 88.3639], 'lucknow' => [26.8467, 80.9462],
-            ];
-            $findCoord = static function (string $txt) use ($cityCoords): ?array {
-                $low = strtolower($txt);
-                foreach ($cityCoords as $k => $coords) {
-                    if (str_contains($low, $k)) return $coords;
-                }
-                return null;
-            };
-            $c1 = $findCoord($pickupCity);
-            $c2 = $findCoord($destBase);
-            if ($category === 'local') {
-                $pkgKm = $tripType === 'local-4hr-40km' ? 22 : ($tripType === 'local-12hr-120km' ? 48 : 34);
-                $addrFactor = (strlen($pickupAddress) + strlen($destinationAddress)) % 18;
-                $oneWayKm = $destinationAddress !== '' ? max(8, 12 + $addrFactor) : $pkgKm;
-                $oneWayMinutes = max(30, (int)round(($oneWayKm / 26) * 60));
-            } elseif ($category === 'airport') {
-                $addrOffset = (strlen($pickupAddress) + strlen($destinationAddress)) % 16;
-                $oneWayKm = max(18, 28 + $addrOffset);
-                $oneWayMinutes = max(35, (int)round(($oneWayKm / 32) * 60));
-            } elseif ($c1 && $c2 && ($c1[0] !== $c2[0] || $c1[1] !== $c2[1])) {
-                $dLat = deg2rad($c2[0] - $c1[0]);
-                $dLon = deg2rad($c2[1] - $c1[1]);
-                $a = sin($dLat / 2) ** 2 + cos(deg2rad($c1[0])) * cos(deg2rad($c2[0])) * sin($dLon / 2) ** 2;
-                $straightKm = 6371 * 2 * atan2(sqrt($a), sqrt(1 - $a));
-                $addrDelta = ((strlen($pickupAddress) + strlen($destinationAddress)) % 11) - 4;
-                $oneWayKm = max(25, (int)round($straightKm * 1.28 + $addrDelta));
-                $oneWayMinutes = max(45, (int)round(($oneWayKm / 54) * 60));
-            } else {
-                $oneWayKm = 160;
-                $oneWayMinutes = 220;
-            }
-        }
+        if ($oneWayKm <= 0) json_response(['error' => $quotaExceeded ? 'Google Maps quota is exhausted. Please try again later.' : 'Google Maps could not calculate this route. Check both addresses or use a nearby landmark.', 'quotaExceeded' => $quotaExceeded], $quotaExceeded ? 429 : 502);
 
         $oneWayHours = max(1, (int)ceil($oneWayMinutes / 60));
         $distanceKm = $oneWayKm;
@@ -852,8 +801,8 @@ try {
         $paymentMethod = (string)($body['paymentMethod'] ?? 'cash');
         if (!in_array($paymentMethod, ['cash', 'online'], true)) json_response(['error' => 'Choose Cash or Online payment.'], 400);
         if ($paymentMethod === 'online' && (!$onlineEnabled)) json_response(['error' => 'Online payment is not configured yet.'], 503);
-        $distanceQuote = $paymentMethod === 'online' ? read_distance_quote((string)($body['distanceQuoteToken'] ?? ''), $body) : null;
-        if ($paymentMethod === 'online' && !$distanceQuote) json_response(['error' => 'Route quote expired. Please review your route and try again.'], 400);
+        $distanceQuote = read_distance_quote((string)($body['distanceQuoteToken'] ?? ''), $body);
+        if (!$distanceQuote) json_response(['error' => 'Route quote expired. Please review your route and try again.'], 400);
         $vtId = (string)($body['selectedVehicleId'] ?? '');
         $vtStmt = $pdo->prepare('SELECT * FROM vehicle_types WHERE is_active = 1 AND (id = ? OR slug = ?) LIMIT 1');
         $vtStmt->execute([$vtId, $vtId]);
@@ -866,33 +815,8 @@ try {
         $category = in_array($rawCat, ['outstation', 'local', 'airport'], true) ? $rawCat : 'outstation';
         $tripType = (string)($body['tripType'] ?? ($category === 'local' ? 'local-8hr-80km' : ($category === 'airport' ? 'to-airport' : 'one-way')));
 
-        $defaultKm = 160;
-        $defaultHours = 4;
-        if ($category === 'airport') {
-            $defaultKm = 35;
-            $defaultHours = 2;
-        } elseif ($category === 'local') {
-            if ($tripType === 'local-4hr-40km') {
-                $defaultKm = 40;
-                $defaultHours = 4;
-            } elseif ($tripType === 'local-12hr-120km') {
-                $defaultKm = 120;
-                $defaultHours = 12;
-            } else {
-                $defaultKm = 80;
-                $defaultHours = 8;
-            }
-        } else {
-            $defaultKm = $tripType === 'round-trip' ? 320 : 160;
-            $defaultHours = $tripType === 'round-trip' ? 12 : 4;
-        }
-
-        $distanceKm = $distanceQuote['km'] ?? (isset($body['estimatedDistanceKm']) && (int)$body['estimatedDistanceKm'] > 0
-            ? min(10000, (int)$body['estimatedDistanceKm'])
-            : $defaultKm);
-        $estimatedHours = $distanceQuote['hours'] ?? (isset($body['estimatedHours']) && (int)$body['estimatedHours'] > 0
-            ? min(720, (int)$body['estimatedHours'])
-            : $defaultHours);
+        $distanceKm = $distanceQuote['km'];
+        $estimatedHours = $distanceQuote['hours'];
 
         $frStmt = $pdo->prepare('SELECT * FROM fare_rules WHERE vehicle_type_id = ? AND ride_category = ? AND is_active = 1 LIMIT 1');
         $frStmt->execute([$vehicle['id'], $category]);
@@ -1318,6 +1242,10 @@ try {
 
         if ($method === 'POST' && $path === '/admin/drivers') {
             $body = read_json_body();
+            $documents = array_key_exists('documents', $body) ? decode_driver_documents($body['documents']) : [];
+            if (array_key_exists('documents', $body)) foreach (REQUIRED_DRIVER_DOCUMENTS as $kind) {
+                if (!isset($documents[$kind])) json_response(['error' => 'Driver photo, driving licence, Aadhaar, RC and insurance files are required.'], 400);
+            }
             $fullName = trim((string)($body['fullName'] ?? ''));
             $mobile = clean_10_digits((string)($body['mobile'] ?? ''));
             $password = (string)($body['password'] ?? '');
@@ -1334,8 +1262,9 @@ try {
             }
             $id = 'DRV-' . bin2hex(random_bytes(8));
             $city = trim((string)($body['city'] ?? ''));
-            $approvalStatus = in_array($body['approvalStatus'] ?? '', ['pending', 'declined'], true)
-                ? (string)$body['approvalStatus'] : 'pending';
+            $requestedStatus = (string)($body['approvalStatus'] ?? 'pending');
+            $approvalStatus = $requestedStatus === 'approved' && count(array_intersect(REQUIRED_DRIVER_DOCUMENTS, array_keys($documents))) === count(REQUIRED_DRIVER_DOCUMENTS)
+                ? 'approved' : (in_array($requestedStatus, ['pending', 'declined'], true) ? $requestedStatus : 'pending');
             $now = gmdate('c');
             $pdo->beginTransaction();
             try {
@@ -1351,12 +1280,14 @@ try {
                     $city, trim((string)($body['address'] ?? "{$city} Fleet Hub")),
                     max(0, min(60, (int)($body['experienceYears'] ?? 2))),
                     trim((string)($body['badgeNumber'] ?? 'CH-' . strtoupper(substr($city, 0, 2)) . '-' . random_int(1000, 9999))),
-                    json_encode($body['documentsUploaded'] ?? ['profilePhoto' => false, 'drivingLicence' => false, 'vehicleRc' => false, 'insurance' => false]),
+                    json_encode(array_replace(array_fill_keys(DRIVER_DOCUMENT_KINDS, false), array_fill_keys(array_keys($documents), true))),
                     $approvalStatus,
                     (string)($body['statusNote'] ?? 'Created by Admin.'),
                     $approvalStatus === 'approved' ? 1 : 0,
                     $now, $now,
                 ]);
+                $saveDoc = $pdo->prepare('INSERT INTO driver_documents (driver_id, kind, mime, content, uploaded_at) VALUES (?, ?, ?, ?, ?)');
+                foreach ($documents as $kind => $doc) $saveDoc->execute([$id, $kind, $doc['mime'], $doc['bytes'], $now]);
                 $sel = $pdo->prepare('SELECT * FROM drivers WHERE id = ?');
                 $sel->execute([$id]);
                 $driver = map_driver($sel->fetch());
