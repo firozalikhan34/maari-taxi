@@ -585,6 +585,48 @@ function seedFareRulesForVehicleType(
 
 initDatabase();
 
+const integrationKeys = [
+  'GOOGLE_MAPS_API_KEY', 'GOOGLE_MAPS_EMBED_API_KEY',
+  'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_API_VERSION',
+  'WHATSAPP_TEMPLATE_LANGUAGE', 'WHATSAPP_TEMPLATE_OTP',
+  'WHATSAPP_TEMPLATE_RIDE_CONFIRMED', 'WHATSAPP_TEMPLATE_RIDE_COMPLETED',
+  'WHATSAPP_TEMPLATE_ADMIN_MESSAGE', 'WHATSAPP_OTP_ENABLED',
+] as const;
+type IntegrationKey = typeof integrationKeys[number];
+type IntegrationValues = Partial<Record<IntegrationKey, string>>;
+db.exec('CREATE TABLE IF NOT EXISTS integration_settings (id INTEGER PRIMARY KEY, encrypted_json TEXT NOT NULL)');
+
+function integrationCipherKey(): Buffer {
+  return crypto.createHash('sha256').update(`maarigadi-integrations-v1:${SESSION_SECRET}`).digest();
+}
+
+function storedIntegrations(strict = false): IntegrationValues {
+  const row = db.prepare('SELECT encrypted_json FROM integration_settings WHERE id = 1').get() as { encrypted_json: string } | undefined;
+  if (!row) return {};
+  try {
+    const raw = Buffer.from(row.encrypted_json, 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', integrationCipherKey(), raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    const decoded = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')) as Record<string, unknown>;
+    return Object.fromEntries(integrationKeys.filter((key) => typeof decoded[key] === 'string').map((key) => [key, decoded[key]])) as IntegrationValues;
+  } catch (error) {
+    if (strict) throw new Error('Saved integration settings could not be decrypted. Check SESSION_SECRET before changing keys.');
+    console.warn('Saved integration settings could not be decrypted. Check SESSION_SECRET.', error instanceof Error ? error.message : error);
+    return {};
+  }
+}
+
+function saveIntegrations(values: IntegrationValues): void {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', integrationCipherKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(values), 'utf8'), cipher.final()]);
+  const payload = Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64');
+  db.prepare('INSERT INTO integration_settings (id, encrypted_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET encrypted_json = excluded.encrypted_json').run(payload);
+  for (const key of integrationKeys) if (values[key] !== undefined) process.env[key] = values[key];
+}
+
+for (const [key, value] of Object.entries(storedIntegrations())) process.env[key] = value;
+
 // ---------------------------------------------------------------------------
 // Row Mappers
 // ---------------------------------------------------------------------------
@@ -870,6 +912,11 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, engine: 'node-sqlite', timestamp: new Date().toISOString() });
+  });
+
+  app.get('/api/maps/embed-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ key: process.env.GOOGLE_MAPS_EMBED_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_EMBED_API_KEY?.trim() || '' });
   });
 
   app.get('/api/auth/config', (_req, res) => res.json({ otpRequired: whatsappOtpEnabled(), customerOtpRequired: customerOtpRequired(), driverOtpRequired: driverLoginOtpRequired(), whatsappAvailable: whatsappOtpEnabled() && whatsappConfigured() && Boolean(whatsappTemplateName('otp')), firebaseAvailable: firebasePhoneEnabled() }));
@@ -2074,6 +2121,66 @@ async function startServer() {
 
   app.get('/api/admin/me', requireAdmin, (req: AuthedRequest, res) => {
     res.json({ admin: req.admin });
+  });
+
+  const integrationResponse = () => ({
+    google: {
+      hasServerKey: Boolean(process.env.GOOGLE_MAPS_API_KEY?.trim()),
+      hasEmbedKey: Boolean(process.env.GOOGLE_MAPS_EMBED_API_KEY?.trim() || process.env.VITE_GOOGLE_MAPS_EMBED_API_KEY?.trim()),
+    },
+    whatsapp: {
+      hasAccessToken: Boolean(process.env.WHATSAPP_ACCESS_TOKEN?.trim()),
+      phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || '',
+      apiVersion: process.env.WHATSAPP_API_VERSION?.trim() || 'v27.0',
+      language: process.env.WHATSAPP_TEMPLATE_LANGUAGE?.trim() || 'en_US',
+      otpTemplate: process.env.WHATSAPP_TEMPLATE_OTP?.trim() || '',
+      rideConfirmedTemplate: process.env.WHATSAPP_TEMPLATE_RIDE_CONFIRMED?.trim() || '',
+      rideCompletedTemplate: process.env.WHATSAPP_TEMPLATE_RIDE_COMPLETED?.trim() || '',
+      adminMessageTemplate: process.env.WHATSAPP_TEMPLATE_ADMIN_MESSAGE?.trim() || '',
+      otpEnabled: whatsappOtpEnabled(),
+    },
+  });
+
+  app.get('/api/admin/integrations', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(integrationResponse());
+  });
+
+  app.put('/api/admin/integrations', requireAdmin, (req, res) => {
+    if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.trim().length < 16) return void res.status(503).json({ error: 'Set a stable SESSION_SECRET of at least 16 characters on the API server before saving integration keys.' });
+    const google = req.body?.google;
+    const whatsapp = req.body?.whatsapp;
+    if ((!google || typeof google !== 'object') && (!whatsapp || typeof whatsapp !== 'object')) return void res.status(400).json({ error: 'Google or WhatsApp settings are required.' });
+    let next: IntegrationValues;
+    try { next = storedIntegrations(true); }
+    catch (error) { return void res.status(409).json({ error: error instanceof Error ? error.message : 'Saved settings could not be read.' }); }
+    if (google && typeof google === 'object') {
+      for (const [field, key] of [['serverKey', 'GOOGLE_MAPS_API_KEY'], ['embedKey', 'GOOGLE_MAPS_EMBED_API_KEY']] as const) {
+        if (google[field] === undefined || google[field] === '') continue;
+        const value = String(google[field]).trim();
+        if (!/^[^\s]{8,256}$/.test(value)) return void res.status(400).json({ error: `${field} must be a valid key without spaces.` });
+        next[key] = value;
+      }
+    }
+    if (whatsapp && typeof whatsapp === 'object') {
+      const fields = [
+        ['accessToken', 'WHATSAPP_ACCESS_TOKEN'], ['phoneNumberId', 'WHATSAPP_PHONE_NUMBER_ID'],
+        ['apiVersion', 'WHATSAPP_API_VERSION'], ['language', 'WHATSAPP_TEMPLATE_LANGUAGE'],
+        ['otpTemplate', 'WHATSAPP_TEMPLATE_OTP'], ['rideConfirmedTemplate', 'WHATSAPP_TEMPLATE_RIDE_CONFIRMED'],
+        ['rideCompletedTemplate', 'WHATSAPP_TEMPLATE_RIDE_COMPLETED'], ['adminMessageTemplate', 'WHATSAPP_TEMPLATE_ADMIN_MESSAGE'],
+      ] as const;
+      for (const [field, key] of fields) {
+        if (whatsapp[field] === undefined || (field === 'accessToken' && whatsapp[field] === '')) continue;
+        next[key] = String(whatsapp[field]).trim();
+      }
+      if (whatsapp.otpEnabled !== undefined) next.WHATSAPP_OTP_ENABLED = whatsapp.otpEnabled === true ? '1' : '0';
+      const effective = (key: IntegrationKey) => next[key] ?? process.env[key] ?? '';
+      if (effective('WHATSAPP_ACCESS_TOKEN').length > 2048 || (effective('WHATSAPP_PHONE_NUMBER_ID') && !/^\d{5,25}$/.test(effective('WHATSAPP_PHONE_NUMBER_ID'))) || !/^v\d+\.\d+$/.test(effective('WHATSAPP_API_VERSION') || 'v27.0') || !/^[a-z]{2,3}_[A-Z]{2}$/.test(effective('WHATSAPP_TEMPLATE_LANGUAGE') || 'en_US') || ['WHATSAPP_TEMPLATE_OTP', 'WHATSAPP_TEMPLATE_RIDE_CONFIRMED', 'WHATSAPP_TEMPLATE_RIDE_COMPLETED', 'WHATSAPP_TEMPLATE_ADMIN_MESSAGE'].some((key) => effective(key as IntegrationKey) && !/^[a-z0-9_]+$/.test(effective(key as IntegrationKey)))) return void res.status(400).json({ error: 'Check the WhatsApp phone ID, API version, language and template names.' });
+      if (next.WHATSAPP_OTP_ENABLED === '1' && (!effective('WHATSAPP_ACCESS_TOKEN') || !effective('WHATSAPP_PHONE_NUMBER_ID') || !effective('WHATSAPP_TEMPLATE_OTP'))) return void res.status(400).json({ error: 'Add WhatsApp access token, phone number ID and OTP template before enabling OTP.' });
+    }
+    saveIntegrations(next);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(integrationResponse());
   });
 
   // =========================================================================

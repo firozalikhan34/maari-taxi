@@ -1,12 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BookingRecord } from '../../types';
 import { useDriver } from '../../context/DriverContext';
 
-const mapKey = import.meta.env.VITE_GOOGLE_MAPS_EMBED_API_KEY;
+const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 const routeAddress = (ride: BookingRecord, destination: boolean) => destination ? [ride.destinationAddress, ride.destinationCity].filter(Boolean).join(', ') : [ride.pickupAddress, ride.pickupCity].filter(Boolean).join(', ');
 
 const RideCard: React.FC<{ ride: BookingRecord; action?: React.ReactNode; assigned?: boolean }> = ({ ride, action, assigned }) => {
   const [showMap, setShowMap] = useState(false);
+  const [mapKey, setMapKey] = useState(import.meta.env.VITE_GOOGLE_MAPS_EMBED_API_KEY || '');
+  useEffect(() => {
+    if (!showMap) return;
+    let active = true;
+    fetch(`${apiBase}/maps/embed-config`, { cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((value) => { if (active && value?.key) setMapKey(value.key); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [showMap]);
   const destination = ride.status === 'in_progress';
   const place = routeAddress(ride, destination);
   const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place)}&travelmode=driving`;

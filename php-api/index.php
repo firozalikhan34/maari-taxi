@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/integration_settings.php';
 require_once __DIR__ . '/payment.php';
 require_once __DIR__ . '/whatsapp.php';
 require_once __DIR__ . '/firebase_auth.php';
@@ -9,6 +10,7 @@ require_once __DIR__ . '/firebase_auth.php';
 send_cors_headers();
 
 $pdo = get_pdo();
+integration_apply(integration_values());
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
@@ -271,6 +273,74 @@ function map_booking(array $r): array {
 }
 
 try {
+    if ($path === '/maps/embed-config' && $method === 'GET') {
+        header('Cache-Control: no-store');
+        json_response(['key' => trim((string)(getenv('GOOGLE_MAPS_EMBED_API_KEY') ?: getenv('VITE_GOOGLE_MAPS_EMBED_API_KEY') ?: ''))]);
+    }
+
+    if ($path === '/admin/integrations') {
+        require_admin();
+        header('Cache-Control: no-store');
+        if ($method === 'PUT') {
+            if (strlen(trim((string)getenv('SESSION_SECRET'))) < 16) json_response(['error' => 'Set a stable SESSION_SECRET of at least 16 characters on the API server before saving integration keys.'], 503);
+            $body = read_json_body();
+            $google = $body['google'] ?? null;
+            $whatsapp = $body['whatsapp'] ?? null;
+            if (!is_array($google) && !is_array($whatsapp)) json_response(['error' => 'Google or WhatsApp settings are required.'], 400);
+            try { $next = integration_values(true); }
+            catch (RuntimeException $error) { json_response(['error' => $error->getMessage()], 409); }
+            if (is_array($google)) {
+                foreach (['serverKey' => 'GOOGLE_MAPS_API_KEY', 'embedKey' => 'GOOGLE_MAPS_EMBED_API_KEY'] as $field => $key) {
+                    if (!isset($google[$field]) || $google[$field] === '') continue;
+                    $value = trim((string)$google[$field]);
+                    if (!preg_match('/^[^\s]{8,256}$/D', $value)) json_response(['error' => "{$field} must be a valid key without spaces."], 400);
+                    $next[$key] = $value;
+                }
+            }
+            if (is_array($whatsapp)) {
+                $fields = [
+                    'accessToken' => 'WHATSAPP_ACCESS_TOKEN', 'phoneNumberId' => 'WHATSAPP_PHONE_NUMBER_ID',
+                    'apiVersion' => 'WHATSAPP_API_VERSION', 'language' => 'WHATSAPP_TEMPLATE_LANGUAGE',
+                    'otpTemplate' => 'WHATSAPP_TEMPLATE_OTP', 'rideConfirmedTemplate' => 'WHATSAPP_TEMPLATE_RIDE_CONFIRMED',
+                    'rideCompletedTemplate' => 'WHATSAPP_TEMPLATE_RIDE_COMPLETED', 'adminMessageTemplate' => 'WHATSAPP_TEMPLATE_ADMIN_MESSAGE',
+                ];
+                foreach ($fields as $field => $key) {
+                    if (!array_key_exists($field, $whatsapp) || ($field === 'accessToken' && $whatsapp[$field] === '')) continue;
+                    $next[$key] = trim((string)$whatsapp[$field]);
+                }
+                if (array_key_exists('otpEnabled', $whatsapp)) $next['WHATSAPP_OTP_ENABLED'] = $whatsapp['otpEnabled'] === true ? '1' : '0';
+                $effective = static fn(string $key): string => (string)($next[$key] ?? (getenv($key) ?: ''));
+                if (strlen($effective('WHATSAPP_ACCESS_TOKEN')) > 2048
+                    || ($effective('WHATSAPP_PHONE_NUMBER_ID') !== '' && !preg_match('/^\d{5,25}$/D', $effective('WHATSAPP_PHONE_NUMBER_ID')))
+                    || !preg_match('/^v\d+\.\d+$/D', $effective('WHATSAPP_API_VERSION') ?: 'v27.0')
+                    || !preg_match('/^[a-z]{2,3}_[A-Z]{2}$/D', $effective('WHATSAPP_TEMPLATE_LANGUAGE') ?: 'en_US')) json_response(['error' => 'Check the WhatsApp phone ID, API version and language.'], 400);
+                foreach (['WHATSAPP_TEMPLATE_OTP', 'WHATSAPP_TEMPLATE_RIDE_CONFIRMED', 'WHATSAPP_TEMPLATE_RIDE_COMPLETED', 'WHATSAPP_TEMPLATE_ADMIN_MESSAGE'] as $key) {
+                    if ($effective($key) !== '' && !preg_match('/^[a-z0-9_]+$/D', $effective($key))) json_response(['error' => 'WhatsApp template names must use lowercase letters, numbers or underscores.'], 400);
+                }
+                if (($next['WHATSAPP_OTP_ENABLED'] ?? (getenv('WHATSAPP_OTP_ENABLED') ?: '0')) === '1'
+                    && (!$effective('WHATSAPP_ACCESS_TOKEN') || !$effective('WHATSAPP_PHONE_NUMBER_ID') || !$effective('WHATSAPP_TEMPLATE_OTP'))) json_response(['error' => 'Add WhatsApp access token, phone number ID and OTP template before enabling OTP.'], 400);
+            }
+            integration_save($next);
+        } elseif ($method !== 'GET') json_response(['error' => 'Method not allowed'], 405);
+        json_response([
+            'google' => [
+                'hasServerKey' => trim((string)getenv('GOOGLE_MAPS_API_KEY')) !== '',
+                'hasEmbedKey' => trim((string)(getenv('GOOGLE_MAPS_EMBED_API_KEY') ?: getenv('VITE_GOOGLE_MAPS_EMBED_API_KEY') ?: '')) !== '',
+            ],
+            'whatsapp' => [
+                'hasAccessToken' => trim((string)getenv('WHATSAPP_ACCESS_TOKEN')) !== '',
+                'phoneNumberId' => trim((string)getenv('WHATSAPP_PHONE_NUMBER_ID')),
+                'apiVersion' => trim((string)(getenv('WHATSAPP_API_VERSION') ?: 'v27.0')),
+                'language' => trim((string)(getenv('WHATSAPP_TEMPLATE_LANGUAGE') ?: 'en_US')),
+                'otpTemplate' => trim((string)getenv('WHATSAPP_TEMPLATE_OTP')),
+                'rideConfirmedTemplate' => trim((string)getenv('WHATSAPP_TEMPLATE_RIDE_CONFIRMED')),
+                'rideCompletedTemplate' => trim((string)getenv('WHATSAPP_TEMPLATE_RIDE_COMPLETED')),
+                'adminMessageTemplate' => trim((string)getenv('WHATSAPP_TEMPLATE_ADMIN_MESSAGE')),
+                'otpEnabled' => whatsapp_otp_enabled(),
+            ],
+        ]);
+    }
+
     if ((whatsapp_otp_enabled() || firebase_phone_enabled()) && ($path === '/bookings' || preg_match('#^/bookings/[^/]+/(driver-location|review|payment/order|payment/verify|payment/status|cancel)$#', $path))) {
         $customerAuth = require_customer();
         $bodyPhone = $method === 'GET' ? (string)($_GET['phone'] ?? '') : (string)(read_json_body()['phone'] ?? read_json_body()['customerPhone'] ?? '');

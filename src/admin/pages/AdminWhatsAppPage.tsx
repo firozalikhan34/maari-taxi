@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { MessageCircle, Send } from 'lucide-react';
 import { useAdminAuth } from '../context/AdminAuthContext';
 import { adminApi, AdminAuthError, WhatsAppConfig } from '../services/adminApi';
@@ -51,7 +52,7 @@ export const AdminWhatsAppPage: React.FC = () => {
         <p>Ride completed template: <strong>{config.templates.rideCompleted ? 'Set' : 'Missing'}</strong></p>
         <p>Admin message template: <strong>{config.templates.adminMessage ? 'Set' : 'Missing'}</strong></p>
       </div>}
-      <p className="mt-3 text-xs text-slate-500">Template names and credentials are configured on the API server. A template marked Set still needs Meta approval.</p>
+      <p className="mt-3 text-xs text-slate-500">Manage credentials and template names in <Link to="/admin/settings" className="font-bold text-amber-700 underline">Website Settings</Link>. A template marked Set still needs Meta approval.</p>
     </div>
 
     <form onSubmit={send} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
