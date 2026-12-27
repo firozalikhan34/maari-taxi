@@ -39,11 +39,13 @@ run('java', ['-cp', path.join(tools, 'lib', 'd8.jar'), 'com.android.tools.r8.D8'
 const unsigned = path.join(temp, 'unsigned.apk');
 const resources = path.join(temp, 'resources.zip');
 run(path.join(tools, 'aapt2.exe'), ['compile', '--dir', path.join(source, 'res'), '-o', resources]);
-run(path.join(tools, 'aapt2.exe'), ['link', '--manifest', tempManifest, '-I', localPlatform, '-R', resources, '--min-sdk-version', '26', '--target-sdk-version', '35', '--version-code', '1', '--version-name', '1.0.0', '-o', unsigned]);
+run(path.join(tools, 'aapt2.exe'), ['link', '--manifest', tempManifest, '-I', localPlatform, '-R', resources, '--auto-add-overlay', '--min-sdk-version', '26', '--target-sdk-version', '35', '--version-code', '1', '--version-name', '1.0.0', '-o', unsigned]);
 run('jar', ['uf', unsigned, '-C', source, 'assets', '-C', path.join(temp, 'dex'), 'classes.dex']);
 run(path.join(tools, 'zipalign.exe'), ['-f', '4', unsigned, apk]);
-const key = path.join(temp, 'debug.keystore');
-run('keytool', ['-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-dname', 'CN=Android Debug,O=Android,C=US', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000']);
+const key = path.join(root, 'app', 'build', 'debug.keystore');
+if (!fs.existsSync(key)) {
+  run('keytool', ['-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-dname', 'CN=Android Debug,O=Android,C=US', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000']);
+}
 run('java', ['-jar', path.join(tools, 'lib', 'apksigner.jar'), 'sign', '--ks', key, '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', path.join(temp, 'signed.apk'), apk]);
 fs.copyFileSync(path.join(temp, 'signed.apk'), apk);
 run('java', ['-jar', path.join(tools, 'lib', 'apksigner.jar'), 'verify', '--verbose', apk]);

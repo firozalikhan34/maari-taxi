@@ -15,7 +15,7 @@ export const Header: React.FC = () => {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-slate-950/95 text-white border-b border-slate-800 backdrop-blur-md">
+      <header className={`${customerAndroid ? 'fixed inset-x-0 top-0' : 'sticky top-0'} z-40 bg-slate-950/95 text-white border-b border-slate-800 backdrop-blur-md`}>
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3">
           {/* Zone 1: Mobile Hamburger & Brand Wordmark */}
           <div className="flex items-center gap-2">
@@ -30,7 +30,7 @@ export const Header: React.FC = () => {
             </button>
 
             <Link to="/" className="flex items-center gap-2.5 shrink-0 group">
-              {settings.logo ? <img src={settings.logo} alt="MaariGadi" className="max-h-10 max-w-40 object-contain" /> : <><div className="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black shadow-xs group-hover:bg-amber-400 transition-colors">
+              {customerAndroid ? <><img src="/assets/maari-gadi-logo.png" alt="Maari Gadi" className="h-11 w-11 object-contain" /><span className="text-base font-extrabold tracking-tight text-white">Maari Gadi</span></> : settings.logo ? <img src={settings.logo} alt="MaariGadi" className="max-h-10 max-w-40 object-contain" /> : <><div className="w-8 h-8 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black shadow-xs group-hover:bg-amber-400 transition-colors">
                 <Car className="w-4 h-4 stroke-[2.5]" />
               </div>
               <div className="flex flex-col">

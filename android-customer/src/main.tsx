@@ -1,9 +1,9 @@
 import { createRoot } from 'react-dom/client';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { BookingProvider } from '../../src/context/BookingContext';
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BookingProvider, useBooking } from '../../src/context/BookingContext';
 import { Header } from '../../src/components/common/Header';
 import { BottomNav } from '../../src/components/common/BottomNav';
-import { Footer } from '../../src/components/common/Footer';
+import { GmpQuotaBanner } from '../../src/components/common/GmpQuotaBanner';
 import { HomePage } from '../../src/pages/HomePage';
 import { BookingPage } from '../../src/pages/BookingPage';
 import { BookingSuccessPage } from '../../src/pages/BookingSuccessPage';
@@ -11,7 +11,8 @@ import { MyBookingsPage } from '../../src/pages/MyBookingsPage';
 import { BookingDetailsPage } from '../../src/pages/BookingDetailsPage';
 import { ProfilePage } from '../../src/pages/ProfilePage';
 import { LoginPage } from '../../src/pages/LoginPage';
-import { PrivacyPolicyPage, TermsAndConditionsPage, ReturnRefundPolicyPage } from '../../src/pages/LegalPages';
+import { hasVerifiedCustomerSession } from '../../src/services/customerSession';
+import { PrivacyPolicyPage, TermsAndConditionsPage, ReturnRefundPolicyPage, DisclaimerPage } from '../../src/pages/LegalPages';
 import './style.css';
 
 declare global {
@@ -23,26 +24,57 @@ if (window.AndroidPrint) window.print = () => window.AndroidPrint?.print();
 function CustomerLayout({ children }: { children: React.ReactNode }) {
   return <div className="min-h-screen bg-slate-100/80 text-slate-900 flex flex-col justify-between w-full max-w-full overflow-x-hidden">
     <Header />
-    <main className="flex-1 w-full overflow-x-hidden">{children}</main>
-    <Footer />
+    <main className="flex-1 w-full overflow-x-hidden pt-14 sm:pt-16 pb-20 md:pb-0">{children}</main>
     <BottomNav />
   </div>;
 }
 
+function LoginLayout({ children }: { children: React.ReactNode }) {
+  return <div className="min-h-screen bg-slate-950 text-white">
+    <div className="mx-auto flex max-w-md items-center gap-3 px-4 pt-8">
+      <img src="/assets/maari-gadi-logo.png" alt="" className="h-14 w-14 object-contain" />
+      <div><div className="text-xl font-extrabold">Maari Gadi</div><div className="text-xs text-amber-400">Aapki Apni Ride</div></div>
+    </div>
+    <main>{children}</main>
+  </div>;
+}
+
+function RequireLogin({ children }: { children: React.ReactNode }) {
+  const { userProfile } = useBooking();
+  const location = useLocation();
+  if (!userProfile.isLoggedIn || !hasVerifiedCustomerSession(userProfile.phone)) {
+    return <Navigate to={`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
+  if (!userProfile.name.trim()) return <Navigate to="/login" replace />;
+  return children;
+}
+
+function LoginEntry() {
+  const { userProfile } = useBooking();
+  const location = useLocation();
+  if (userProfile.isLoggedIn && userProfile.name.trim() && hasVerifiedCustomerSession(userProfile.phone)) {
+    const requested = new URLSearchParams(location.search).get('redirect') || '/';
+    return <Navigate to={/^\/(?!\/)/.test(requested) && !requested.startsWith('/login') ? requested : '/'} replace />;
+  }
+  return <LoginLayout><LoginPage /></LoginLayout>;
+}
+
 createRoot(document.getElementById('root')!).render(
   <BookingProvider>
+    <GmpQuotaBanner />
     <HashRouter>
       <Routes>
-        <Route path="/" element={<CustomerLayout><HomePage /></CustomerLayout>} />
-        <Route path="/book" element={<CustomerLayout><BookingPage /></CustomerLayout>} />
-        <Route path="/booking-success" element={<CustomerLayout><BookingSuccessPage /></CustomerLayout>} />
-        <Route path="/bookings" element={<CustomerLayout><MyBookingsPage /></CustomerLayout>} />
-        <Route path="/bookings/:id" element={<CustomerLayout><BookingDetailsPage /></CustomerLayout>} />
-        <Route path="/profile" element={<CustomerLayout><ProfilePage /></CustomerLayout>} />
-        <Route path="/login" element={<CustomerLayout><LoginPage /></CustomerLayout>} />
+        <Route path="/" element={<RequireLogin><CustomerLayout><HomePage /></CustomerLayout></RequireLogin>} />
+        <Route path="/book" element={<RequireLogin><CustomerLayout><BookingPage /></CustomerLayout></RequireLogin>} />
+        <Route path="/booking-success" element={<RequireLogin><CustomerLayout><BookingSuccessPage /></CustomerLayout></RequireLogin>} />
+        <Route path="/bookings" element={<RequireLogin><CustomerLayout><MyBookingsPage /></CustomerLayout></RequireLogin>} />
+        <Route path="/bookings/:id" element={<RequireLogin><CustomerLayout><BookingDetailsPage /></CustomerLayout></RequireLogin>} />
+        <Route path="/profile" element={<RequireLogin><CustomerLayout><ProfilePage /></CustomerLayout></RequireLogin>} />
+        <Route path="/login" element={<LoginEntry />} />
         <Route path="/privacy-policy" element={<CustomerLayout><PrivacyPolicyPage /></CustomerLayout>} />
         <Route path="/terms-and-conditions" element={<CustomerLayout><TermsAndConditionsPage /></CustomerLayout>} />
         <Route path="/return-refund-policy" element={<CustomerLayout><ReturnRefundPolicyPage /></CustomerLayout>} />
+        <Route path="/disclaimer" element={<CustomerLayout><DisclaimerPage /></CustomerLayout>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </HashRouter>

@@ -1,0 +1,7 @@
+<resources>
+    <style name="MaariGadiTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/launch_background</item>
+        <item name="android:windowSplashScreenBackground">#070D1E</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/maari_gadi_logo</item>
+    </style>
+</resources>

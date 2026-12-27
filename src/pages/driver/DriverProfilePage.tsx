@@ -24,7 +24,19 @@ export const DriverProfilePage: React.FC = () => {
   };
   const openDocument = async (kind: DriverDocumentKind) => {
     if (!driverToken) return;
-    try { const blob = await publicApi.getDriverDocument(driverToken, kind); const url = URL.createObjectURL(blob); window.open(url, '_blank', 'noopener,noreferrer'); window.setTimeout(() => URL.revokeObjectURL(url), 60000); }
+    try {
+      const blob = await publicApi.getDriverDocument(driverToken, kind);
+      if (window.AndroidDriver) {
+        const reader = new FileReader();
+        reader.onload = () => window.AndroidDriver?.openDocument(String(reader.result), blob.type);
+        reader.onerror = () => setMessage('Could not open document.');
+        reader.readAsDataURL(blob);
+      } else {
+        const url = URL.createObjectURL(blob);
+        window.open(url, '_blank', 'noopener,noreferrer');
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    }
     catch (err) { setMessage(err instanceof Error ? err.message : 'Could not open document.'); }
   };
   const details = [

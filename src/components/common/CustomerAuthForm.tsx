@@ -3,13 +3,16 @@ import type { ConfirmationResult, RecaptchaVerifier } from 'firebase/auth';
 import { useBooking } from '../../context/BookingContext';
 import { publicApi } from '../../services/api';
 import { firebaseClientConfigured } from '../../services/firebaseConfig';
+import { hasVerifiedCustomerSession } from '../../services/customerSession';
 
 type Method = 'whatsapp' | 'firebase';
 type AuthConfig = Awaited<ReturnType<typeof publicApi.getAuthConfig>>;
 
 export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComplete }) => {
+  const customerAndroid = import.meta.env.VITE_CUSTOMER_ANDROID === 'true';
   const { userProfile, loginUser, updateUserProfile } = useBooking();
   const [config, setConfig] = useState<AuthConfig | null>(null);
+  const [configRetry, setConfigRetry] = useState(0);
   const [method, setMethod] = useState<Method>('whatsapp');
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
@@ -25,6 +28,7 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
 
   useEffect(() => {
     let active = true;
+    setError('');
     publicApi.getAuthConfig().then((value) => {
       if (!active) return;
       setConfig(value);
@@ -33,7 +37,7 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
       setMethod(androidFirebaseReady || !value.whatsappAvailable ? 'firebase' : 'whatsapp');
     }).catch(() => { if (active) setError('Could not load phone verification settings.'); });
     return () => { active = false; verifier.current?.clear(); };
-  }, []);
+  }, [configRetry]);
 
   useEffect(() => {
     setCode(''); setRequestId(''); confirmation.current = null; setError('');
@@ -94,16 +98,19 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
     finally { setBusy(false); }
   };
 
-  if (needsName || (userProfile.isLoggedIn && !userProfile.name)) return <form onSubmit={saveName} className="space-y-3">
+  if (needsName || (userProfile.isLoggedIn && !userProfile.name && (!customerAndroid || hasVerifiedCustomerSession(userProfile.phone)))) return <form onSubmit={saveName} className="space-y-3">
     <p className="text-sm text-slate-700">Number verified. Add your name to finish your account.</p>
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
     <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name" required maxLength={150} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-slate-900" />
     <button disabled={busy} className="w-full rounded-xl bg-amber-500 px-4 py-2.5 font-bold text-slate-950 disabled:opacity-50">{busy ? 'Saving...' : 'Continue to booking'}</button>
   </form>;
 
-  if (!config) return <p className="text-sm text-slate-600">Loading phone verification...</p>;
+  if (!config) return error ? <div className="space-y-3">
+    <p role="alert" className="text-sm text-rose-700">{error}</p>
+    <button type="button" onClick={() => setConfigRetry((value) => value + 1)} className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Retry</button>
+  </div> : <p className="text-sm text-slate-600">Loading phone verification...</p>;
 
-  if (!otpAvailable && config.customerOtpRequired) return <p role="alert" className="text-sm text-rose-700">Phone verification is not available. Complete the provider setup before signing in.</p>;
+  if (!otpAvailable && (config.customerOtpRequired || customerAndroid)) return <p role="alert" className="text-sm text-rose-700">Mobile OTP is not available yet. Please contact support to enable Firebase SMS or WhatsApp verification.</p>;
 
   if (!otpAvailable) return <form onSubmit={async (event) => {
     event.preventDefault(); setBusy(true); setError('');

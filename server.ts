@@ -890,8 +890,8 @@ function notifyWhatsAppRide(row: Record<string, unknown>, event: 'ride_confirmed
 // ---------------------------------------------------------------------------
 async function startServer() {
   const app = express();
-  // The bundled customer Android app uses a secure local origin for its UI.
-  // Its API calls still require the same bearer token checks as the web client.
+  // The bundled customer and driver Android apps use a secure local origin.
+  // Their API calls still require the same bearer token checks as the web client.
   app.use('/api', (req, res, next) => {
     const androidOrigins = ['https://appassets.androidplatform.net'];
     if (process.env.FIREBASE_PROJECT_ID) {

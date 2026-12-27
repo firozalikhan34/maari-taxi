@@ -8,7 +8,7 @@ const projectRoot = path.resolve(import.meta.dirname);
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, projectRoot, 'VITE_');
-  const apiBase = env.VITE_API_BASE_URL || 'http://10.0.2.2:3000/api';
+  const apiBase = env.VITE_API_BASE_URL || 'https://maarigadi.com/api/';
   if (!['http:', 'https:'].includes(new URL(apiBase).protocol)) {
     throw new Error('VITE_API_BASE_URL must be an absolute API URL for Android.');
   }

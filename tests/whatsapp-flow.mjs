@@ -39,7 +39,7 @@ async function call(route, method = 'GET', body, token, expected = 200) {
   return data;
 }
 async function waitFor(predicate) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

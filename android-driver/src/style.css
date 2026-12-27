@@ -1,0 +1,7 @@
+@import "../../src/index.css";
+@source "../../src";
+
+html { background: #0b1425; }
+body { padding-top: env(safe-area-inset-top); }
+/* The customer-site link belongs to the web portal, not this app. */
+a[href="#/"] { display: none; }

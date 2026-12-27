@@ -13,7 +13,7 @@ export const Footer: React.FC = () => {
           {/* Brand Col */}
           <div className="md:col-span-1 space-y-3">
             <div className="flex items-center gap-2">
-              {settings.logo ? <img src={settings.logo} alt="MaariGadi" className="max-h-10 max-w-40 object-contain" /> : <><div className="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black">
+              {customerAndroid ? <><img src="/assets/maari-gadi-logo.png" alt="Maari Gadi" className="h-12 w-12 object-contain" /><span className="text-base font-extrabold text-white">Maari Gadi</span></> : settings.logo ? <img src={settings.logo} alt="MaariGadi" className="max-h-10 max-w-40 object-contain" /> : <><div className="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center text-slate-950 font-black">
                 <Car className="w-3.5 h-3.5 stroke-[2.5]" />
               </div>
               <span className="text-base font-extrabold text-white tracking-tight font-display">
@@ -114,6 +114,7 @@ export const Footer: React.FC = () => {
         <nav aria-label="Legal policies" className="border-t border-slate-800/80 py-5 flex flex-wrap gap-x-5 gap-y-2 text-[11px] font-semibold">
           <Link to="/privacy-policy" className="text-slate-300 hover:text-amber-400 transition-colors">Privacy Policy</Link>
           <Link to="/terms-and-conditions" className="text-slate-300 hover:text-amber-400 transition-colors">Terms &amp; Conditions</Link>
+          <Link to="/disclaimer" className="text-slate-300 hover:text-amber-400 transition-colors">Disclaimer</Link>
           <Link to="/return-refund-policy" className="text-slate-300 hover:text-amber-400 transition-colors">Return &amp; Refund Policy</Link>
         </nav>
 

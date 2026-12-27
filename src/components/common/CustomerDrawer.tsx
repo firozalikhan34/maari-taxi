@@ -15,7 +15,9 @@ import {
   ChevronRight,
   Car,
   Sparkles,
-  HelpCircle
+  HelpCircle,
+  FileText,
+  Info
 } from 'lucide-react';
 import { useBooking } from '../../context/BookingContext';
 
@@ -48,6 +50,9 @@ export const CustomerDrawer: React.FC<CustomerDrawerProps> = ({ isOpen, onClose 
       badge: bookings.length > 0 ? bookings.length : undefined
     },
     { to: '/profile', label: 'My Profile', icon: User, exact: false },
+    { to: '/privacy-policy', label: 'Privacy Policy', icon: ShieldCheck, exact: false },
+    { to: '/terms-and-conditions', label: 'Terms & Conditions', icon: FileText, exact: false },
+    { to: '/disclaimer', label: 'Disclaimer', icon: Info, exact: false },
     ...(!customerAndroid ? [{
       to: '/driver/dashboard', 
       label: 'Driver Partner Portal', 
@@ -74,7 +79,7 @@ export const CustomerDrawer: React.FC<CustomerDrawerProps> = ({ isOpen, onClose 
       {/* Slide-out Sidebar Drawer Panel */}
       <div className="fixed inset-y-0 left-0 max-w-[85vw] w-80 bg-slate-950 text-white shadow-2xl flex flex-col justify-between z-10 animate-in slide-in-from-left duration-250 border-r border-slate-800">
         {/* Top User Profile Header */}
-        <div>
+        <div className="min-h-0 overflow-y-auto">
           <div className="p-5 bg-gradient-to-br from-slate-900 to-slate-950 border-b border-slate-800 relative">
             <button
               type="button"

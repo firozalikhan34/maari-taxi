@@ -1,6 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { BookingRecord, DriverRecord } from '../types';
 import { publicApi } from '../services/api';
+import { hasVerifiedDriverSession } from '../services/driverSession';
+
+declare global {
+  interface Window {
+    AndroidDriver?: {
+      notificationsEnabled: () => boolean;
+      requestNotifications: () => void;
+      notifyRide: (title: string, body: string) => void;
+      openDocument: (dataUrl: string, mime: string) => void;
+    };
+  }
+}
 
 interface DriverContextValue {
   driver: DriverRecord | null;
@@ -24,7 +36,14 @@ const DriverContext = createContext<DriverContextValue | undefined>(undefined);
 const TOKEN_KEY = 'maarigadi_v2_driver_token';
 
 export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [driverToken, setDriverToken] = useState<string | null>(() => localStorage.getItem(TOKEN_KEY));
+  const [driverToken, setDriverToken] = useState<string | null>(() => {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (import.meta.env.VITE_DRIVER_ANDROID === 'true' && !hasVerifiedDriverSession(token)) {
+      localStorage.removeItem(TOKEN_KEY);
+      return null;
+    }
+    return token;
+  });
   const [driver, setDriver] = useState<DriverRecord | null>(null);
   const [openRides, setOpenRides] = useState<BookingRecord[]>([]);
   const [assignedBookings, setAssignedBookings] = useState<BookingRecord[]>([]);
@@ -45,6 +64,8 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setOpenRides([]);
     setAssignedBookings([]);
     setIsSyncingRides(false);
+    seenOpenIds.current = null;
+    seenOfferIds.current = null;
   }, []);
 
   const login = (record: DriverRecord, token: string) => {
@@ -74,13 +95,15 @@ export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ]);
       if (requestId !== rideRefreshId.current || activeDriverToken.current !== driverToken) return;
       setOpenRides(open.rides);
-      if (seenOpenIds.current && open.rides.some((ride) => !seenOpenIds.current!.has(ride.id)) && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification('New MaariGadi ride', { body: 'A new ride is available near your city.' });
+      if (seenOpenIds.current && open.rides.some((ride) => !seenOpenIds.current!.has(ride.id))) {
+        if (window.AndroidDriver?.notificationsEnabled()) window.AndroidDriver.notifyRide('New MaariGadi ride', 'A new ride is available near your city.');
+        else if ('Notification' in window && Notification.permission === 'granted') new Notification('New MaariGadi ride', { body: 'A new ride is available near your city.' });
       }
       seenOpenIds.current = new Set(open.rides.map((ride) => ride.id));
       const offers = assigned.rides.filter((ride) => ride.status === 'driver_offered');
-      if (seenOfferIds.current && offers.some((ride) => !seenOfferIds.current!.has(ride.id)) && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification('New direct ride offer', { body: 'Open the driver portal to accept or reject.' });
+      if (seenOfferIds.current && offers.some((ride) => !seenOfferIds.current!.has(ride.id))) {
+        if (window.AndroidDriver?.notificationsEnabled()) window.AndroidDriver.notifyRide('New direct ride offer', 'Open Maari Gadi Captain to accept or reject.');
+        else if ('Notification' in window && Notification.permission === 'granted') new Notification('New direct ride offer', { body: 'Open the driver portal to accept or reject.' });
       }
       seenOfferIds.current = new Set(offers.map((ride) => ride.id));
       setAssignedBookings(assigned.rides);

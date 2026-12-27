@@ -6,11 +6,12 @@ type LegalPageProps = {
   title: string;
   intro: string;
   children: React.ReactNode;
+  updated?: string;
 };
 
 const updated = '21 December 2026';
 
-function LegalPage({ title, intro, children }: LegalPageProps) {
+function LegalPage({ title, intro, children, updated: lastUpdated = updated }: LegalPageProps) {
   const settings = useSiteSettings();
   const phoneHref = `tel:${settings.phone.replace(/[^+0-9]/g, '')}`;
 
@@ -28,7 +29,7 @@ function LegalPage({ title, intro, children }: LegalPageProps) {
         <header className="border-b border-slate-200 pb-6 mb-7">
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-950">{title}</h1>
           <p className="mt-2 text-sm leading-6 text-slate-600">{intro}</p>
-          <p className="mt-3 text-xs text-slate-500">Last updated: {updated}</p>
+          <p className="mt-3 text-xs text-slate-500">Last updated: {lastUpdated}</p>
         </header>
         <div className="space-y-7 text-sm leading-7 text-slate-700 [&_h2]:text-base [&_h2]:font-bold [&_h2]:text-slate-950 [&_h2]:mb-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1 [&_a]:text-amber-800 [&_a]:underline [&_a]:underline-offset-2">
           {children}
@@ -42,6 +43,7 @@ function LegalPage({ title, intro, children }: LegalPageProps) {
         <Link to="/privacy-policy" className="text-amber-800 hover:underline">Privacy Policy</Link>
         <Link to="/terms-and-conditions" className="text-amber-800 hover:underline">Terms &amp; Conditions</Link>
         <Link to="/return-refund-policy" className="text-amber-800 hover:underline">Return &amp; Refund Policy</Link>
+        <Link to="/disclaimer" className="text-amber-800 hover:underline">Disclaimer</Link>
       </nav>
     </div>
   );
@@ -127,6 +129,27 @@ export function ReturnRefundPolicyPage() {
     <section>
       <h2>Failed or duplicate payments</h2>
       <p>If money was debited but the booking still shows payment pending, use “Check payment status” on Booking Details or contact support before paying again. We will verify any duplicate captured payment and refund the extra amount to the original payment method. A failed or uncaptured payment may be reversed by the payment provider or bank without a separate MaariGadi refund.</p>
+    </section>
+  </LegalPage>;
+}
+
+export function DisclaimerPage() {
+  return <LegalPage title="Disclaimer" updated="22 December 2026" intro="Important information about fares, routes, ride updates, and third-party services in the Maari Gadi app.">
+    <section>
+      <h2>Fares and journey times</h2>
+      <p>Routes, distances, travel times, and fares shown before confirmation are estimates based on the trip details and information available at that time. The booking summary explains the applicable fare and any extra charges. Check it before confirming a ride.</p>
+    </section>
+    <section>
+      <h2>Driver availability and trip updates</h2>
+      <p>A submitted booking is subject to driver and vehicle availability. Pickup times and routes can change because of traffic, weather, road closures, or other service conditions. Driver location and booking status updates may be delayed. Check Booking Details for the latest available status and contact support if you need help.</p>
+    </section>
+    <section>
+      <h2>External services</h2>
+      <p>Address search and routes, phone verification, online payments, and external links may use Google Maps, Firebase, Razorpay, WhatsApp, or your device's installed apps. These services can have their own terms and availability. If a payment appears to have failed or remains pending, check its status in Booking Details or contact support before paying again.</p>
+    </section>
+    <section>
+      <h2>Policies and support</h2>
+      <p>Please also read our <Link to="/terms-and-conditions">Terms &amp; Conditions</Link>, <Link to="/privacy-policy">Privacy Policy</Link>, and <Link to="/return-refund-policy">Return &amp; Refund Policy</Link>. This page does not limit rights available under applicable law.</p>
     </section>
   </LegalPage>;
 }

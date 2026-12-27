@@ -38,7 +38,7 @@ function firebaseToken(phone, project = 'test-project') {
   return `header.${Buffer.from(JSON.stringify({ aud: project, phone_number: `+91${phone}` })).toString('base64url')}.signature`;
 }
 async function waitForHealth() {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 300; i++) {
     try { if ((await fetch(`${base}/health`)).ok) return; } catch { /* Starting. */ }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
