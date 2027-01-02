@@ -2,7 +2,7 @@ import React from 'react';
 import { Bell, CarFront, House, UserRound, Wallet, Route } from 'lucide-react';
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { DriverProvider, useDriver } from '../../context/DriverContext';
-import { hasVerifiedDriverSession } from '../../services/driverSession';
+import { hasActiveDriverSession } from '../../services/driverSession';
 
 const links = [
   { to: '/driver/dashboard', label: 'Home', desktop: 'Dashboard', icon: House },
@@ -17,7 +17,7 @@ const DriverShell: React.FC = () => {
   const { driver, driverToken, logout, assignedBookings, openRides } = useDriver();
   const { pathname } = useLocation();
   const publicPage = ['/driver/login', '/driver/signup', '/driver/submitted'].includes(pathname);
-  if (!publicPage && (!driverToken || (isDriverAndroid && !hasVerifiedDriverSession(driverToken)))) return <Navigate to="/driver/login" replace />;
+  if (!publicPage && (!driverToken || (isDriverAndroid && !hasActiveDriverSession(driverToken)))) return <Navigate to="/driver/login" replace />;
   const alertCount = assignedBookings.filter((ride) => ride.status === 'driver_offered').length + openRides.length;
 
   return <div className="flex min-h-screen flex-col overflow-x-hidden bg-[#0b1425] text-slate-100">

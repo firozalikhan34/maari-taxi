@@ -30,12 +30,15 @@ function CustomerLayout({ children }: { children: React.ReactNode }) {
 }
 
 function LoginLayout({ children }: { children: React.ReactNode }) {
-  return <div className="min-h-screen bg-slate-950 text-white">
-    <div className="mx-auto flex max-w-md items-center gap-3 px-4 pt-8">
-      <img src="/assets/maari-gadi-logo.png" alt="" className="h-14 w-14 object-contain" />
-      <div><div className="text-xl font-extrabold">Maari Gadi</div><div className="text-xs text-amber-400">Aapki Apni Ride</div></div>
-    </div>
-    <main>{children}</main>
+  return <div className="relative isolate flex min-h-[100dvh] flex-col overflow-hidden bg-[#080e1e] text-white">
+    <div aria-hidden="true" className="pointer-events-none absolute left-1/2 top-0 h-64 w-72 -translate-x-1/2 rounded-full bg-amber-400/10 blur-3xl" />
+    <header className="relative mx-auto flex w-full max-w-lg flex-col items-center px-6 pb-7 pt-8">
+      <div className="h-36 w-36 overflow-hidden rounded-[28px] bg-white shadow-xl shadow-black/20 ring-1 ring-white/20">
+        <img src="/assets/maari-gadi-logo.png" alt="Maari Gadi Taxi Services" className="h-full w-full scale-[1.28] object-contain" />
+      </div>
+      <p className="mt-5 text-sm font-medium tracking-wide text-amber-300">Aapki Apni Ride</p>
+    </header>
+    <main className="relative z-10 flex flex-1">{children}</main>
   </div>;
 }
 

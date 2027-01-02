@@ -2,6 +2,8 @@
 
 The booking summary and `/login` share one customer phone verification flow. Driver sign-in also supports Firebase SMS OTP. When both providers are configured, customers and drivers choose WhatsApp OTP or Firebase SMS OTP. Drivers still enter their password, and the API checks that Firebase verified the same mobile number as the driver account. The first verified customer sign-in creates an account and asks for a name once. Later customer sign-ins use only the phone number and OTP. Bookings, ride history, and payment status remain linked to that verified phone number.
 
+For temporary password-only driver sign-in, set `DRIVER_PASSWORD_ONLY_LOGIN=1` on the API server. This affects all driver clients; customer phone verification stays on. Set it back to `0` or remove it to restore driver OTP.
+
 ## Firebase Console
 
 1. Create a Firebase project and register the web app. Copy its web `apiKey`, `authDomain`, `projectId`, and `appId` into the matching `VITE_FIREBASE_*` build variables in `.env.example`.

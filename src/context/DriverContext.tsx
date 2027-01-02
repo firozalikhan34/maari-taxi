@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { BookingRecord, DriverRecord } from '../types';
 import { publicApi } from '../services/api';
-import { hasVerifiedDriverSession } from '../services/driverSession';
+import { hasActiveDriverSession } from '../services/driverSession';
 
 declare global {
   interface Window {
@@ -38,7 +38,7 @@ const TOKEN_KEY = 'maarigadi_v2_driver_token';
 export const DriverProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [driverToken, setDriverToken] = useState<string | null>(() => {
     const token = localStorage.getItem(TOKEN_KEY);
-    if (import.meta.env.VITE_DRIVER_ANDROID === 'true' && !hasVerifiedDriverSession(token)) {
+    if (import.meta.env.VITE_DRIVER_ANDROID === 'true' && !hasActiveDriverSession(token)) {
       localStorage.removeItem(TOKEN_KEY);
       return null;
     }

@@ -208,7 +208,7 @@ function requireDriver(req: DriverAuthedRequest, res: Response, next: NextFuncti
 }
 
 function customerOtpRequired(): boolean { return whatsappOtpEnabled() || firebasePhoneEnabled(); }
-function driverLoginOtpRequired(): boolean { return whatsappOtpEnabled() || firebasePhoneEnabled(); }
+function driverLoginOtpRequired(): boolean { return process.env.DRIVER_PASSWORD_ONLY_LOGIN !== '1' && (whatsappOtpEnabled() || firebasePhoneEnabled()); }
 
 interface CustomerTokenPayload { sub: string; phone: string; role: 'customer'; otpVerified: boolean; exp: number }
 

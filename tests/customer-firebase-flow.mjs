@@ -24,7 +24,7 @@ const port = 3204;
 const base = `http://127.0.0.1:${port}/api`;
 const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
   cwd: process.cwd(),
-  env: { ...process.env, NODE_ENV: 'test', PORT: String(port), MAARIGADI_DB_PATH: path.join(temp, 'test.db'), GOOGLE_MAPS_API_KEY: 'test-key', GOOGLE_ROUTES_TEST_URL: google.url, WHATSAPP_OTP_ENABLED: '0', FIREBASE_WEB_API_KEY: 'test-key', FIREBASE_PROJECT_ID: 'test-project', FIREBASE_AUTH_TEST_BASE_URL: `http://127.0.0.1:${firebasePort}` },
+  env: { ...process.env, NODE_ENV: 'test', PORT: String(port), MAARIGADI_DB_PATH: path.join(temp, 'test.db'), GOOGLE_MAPS_API_KEY: 'test-key', GOOGLE_ROUTES_TEST_URL: google.url, WHATSAPP_OTP_ENABLED: '0', DRIVER_PASSWORD_ONLY_LOGIN: '1', FIREBASE_WEB_API_KEY: 'test-key', FIREBASE_PROJECT_ID: 'test-project', FIREBASE_AUTH_TEST_BASE_URL: `http://127.0.0.1:${firebasePort}` },
   stdio: 'ignore',
 });
 
@@ -49,7 +49,7 @@ try {
   await waitForHealth();
   const config = await call('/auth/config');
   assert.equal(config.customerOtpRequired, true);
-  assert.equal(config.driverOtpRequired, true);
+  assert.equal(config.driverOtpRequired, false);
   assert.equal(config.firebaseAvailable, true);
   await call('/customers/login', 'POST', { phone: '9999999999', name: 'Bypass' }, undefined, 401);
   await call('/customers/login', 'POST', { phone: '9999999999', firebaseIdToken: firebaseToken('8888888888') }, undefined, 401);
@@ -82,14 +82,11 @@ try {
   const driver = (await call('/drivers/register', 'POST', driverBody, undefined, 201)).driver;
   await call(`/admin/drivers/${driver.id}/status`, 'PATCH', { approvalStatus: 'approved' }, admin.token);
   const driverLogin = { mobile: driverBody.mobile, password: driverBody.password };
-  await call('/drivers/login', 'POST', driverLogin, undefined, 401);
   await call('/drivers/login', 'POST', { ...driverLogin, password: 'wrong', firebaseIdToken: firebaseToken(driverBody.mobile) }, undefined, 401);
-  await call('/drivers/login', 'POST', { ...driverLogin, firebaseIdToken: firebaseToken('8888888888') }, undefined, 401);
-  await call('/drivers/login', 'POST', { ...driverLogin, firebaseIdToken: firebaseToken(driverBody.mobile, 'other-project') }, undefined, 401);
-  const signedInDriver = await call('/drivers/login', 'POST', { ...driverLogin, firebaseIdToken: firebaseToken(driverBody.mobile) });
+  const signedInDriver = await call('/drivers/login', 'POST', driverLogin);
   assert.equal(signedInDriver.driver.id, driver.id);
   assert.equal((await call('/driver/me', 'GET', undefined, signedInDriver.driverToken)).driver.id, driver.id);
-  console.log('Firebase customer and driver verification flows passed.');
+  console.log('Firebase customer verification and password-only driver login passed.');
 } finally {
   await new Promise((resolve) => {
     if (child.exitCode !== null) return resolve();

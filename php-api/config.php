@@ -143,8 +143,8 @@ function verify_driver_token(string $token): ?array {
 }
 
 function driver_login_otp_required(): bool {
-    return getenv('WHATSAPP_OTP_ENABLED') === '1'
-        || (trim((string)getenv('FIREBASE_WEB_API_KEY')) !== '' && trim((string)getenv('FIREBASE_PROJECT_ID')) !== '');
+    return getenv('DRIVER_PASSWORD_ONLY_LOGIN') !== '1' && (getenv('WHATSAPP_OTP_ENABLED') === '1'
+        || (trim((string)getenv('FIREBASE_WEB_API_KEY')) !== '' && trim((string)getenv('FIREBASE_PROJECT_ID')) !== ''));
 }
 
 function require_driver(): array {

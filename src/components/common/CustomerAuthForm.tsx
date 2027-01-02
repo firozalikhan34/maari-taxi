@@ -47,6 +47,13 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
   const firebaseAvailable = Boolean(config?.firebaseAvailable && firebaseClientConfigured());
   const otpAvailable = Boolean(config?.whatsappAvailable || firebaseAvailable);
   const codeSent = method === 'whatsapp' ? Boolean(requestId) : Boolean(confirmation.current);
+  const phoneInput = <label className="block space-y-2">
+    <span className="block text-sm font-semibold text-slate-900">Mobile number</span>
+    <span className="flex min-h-14 items-center overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 transition-colors focus-within:border-amber-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-amber-100">
+      <span className="border-r border-slate-200 px-4 py-3.5 text-base font-bold text-slate-800">+91</span>
+      <input type="tel" inputMode="numeric" autoComplete="tel-national" maxLength={10} value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, ''))} placeholder="Enter 10-digit number" required className="min-w-0 flex-1 bg-transparent px-4 py-3.5 text-base font-semibold text-slate-950 caret-amber-600 outline-none placeholder:font-normal placeholder:text-slate-400" />
+    </span>
+  </label>;
 
   const sendCode = async () => {
     if (phone.length !== 10) { setError('Enter a 10 digit mobile number.'); return; }
@@ -63,7 +70,12 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
         confirmation.current = sent.confirmation;
         setRequestId('firebase-sent');
       }
-    } catch (err) { setError(err instanceof Error ? err.message : 'Could not send OTP.'); }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not send OTP.';
+      setError(method === 'firebase' && /sms.*region|region.*enabled/i.test(message)
+        ? 'SMS verification is unavailable in this region right now. Please contact support.'
+        : message);
+    }
     finally { setBusy(false); }
   };
 
@@ -101,14 +113,14 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
   if (needsName || (userProfile.isLoggedIn && !userProfile.name && (!customerAndroid || hasVerifiedCustomerSession(userProfile.phone)))) return <form onSubmit={saveName} className="space-y-3">
     <p className="text-sm text-slate-700">Number verified. Add your name to finish your account.</p>
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name" required maxLength={150} className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-slate-900" />
+    <input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name" required maxLength={150} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-950 caret-amber-600 placeholder:text-slate-400" />
     <button disabled={busy} className="w-full rounded-xl bg-amber-500 px-4 py-2.5 font-bold text-slate-950 disabled:opacity-50">{busy ? 'Saving...' : 'Continue to booking'}</button>
   </form>;
 
   if (!config) return error ? <div className="space-y-3">
-    <p role="alert" className="text-sm text-rose-700">{error}</p>
-    <button type="button" onClick={() => setConfigRetry((value) => value + 1)} className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700">Retry</button>
-  </div> : <p className="text-sm text-slate-600">Loading phone verification...</p>;
+    <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</p>
+    <button type="button" onClick={() => setConfigRetry((value) => value + 1)} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-800">Try again</button>
+  </div> : <p className="text-sm text-slate-600">Getting sign-in ready...</p>;
 
   if (!otpAvailable && (config.customerOtpRequired || customerAndroid)) return <p role="alert" className="text-sm text-rose-700">Mobile OTP is not available yet. Please contact support to enable Firebase SMS or WhatsApp verification.</p>;
 
@@ -120,25 +132,26 @@ export const CustomerAuthForm: React.FC<{ onComplete?: () => void }> = ({ onComp
   }} className="space-y-3">
     <p className="text-xs text-amber-800">OTP is awaiting provider setup. Existing contact sign-in is still available.</p>
     {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name (new customers)" maxLength={150} className="w-full rounded-xl border border-slate-300 px-3 py-2.5" />
-    <input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, ''))} placeholder="10 digit mobile number" required className="w-full rounded-xl border border-slate-300 px-3 py-2.5" />
+    <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Full name (new customers)" maxLength={150} className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-950 caret-amber-600 placeholder:text-slate-400" />
+    {phoneInput}
     <button disabled={busy || phone.length !== 10} className="w-full rounded-xl bg-amber-500 px-4 py-2.5 font-bold text-slate-950 disabled:opacity-50">Continue</button>
   </form>;
 
-  return <div className="space-y-3">
-    <p className="text-sm text-slate-700">Verify your mobile number before booking. Returning customers do not need to enter their name again.</p>
-    {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
-    <input type="tel" inputMode="numeric" autoComplete="tel" maxLength={10} value={phone} onChange={(event) => setPhone(event.target.value.replace(/\D/g, ''))} placeholder="10 digit mobile number" className="w-full rounded-xl border border-slate-300 px-3 py-2.5" />
+  return <div className="space-y-5">
+    {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm leading-5 text-rose-800">{error}</p>}
+    {phoneInput}
+    {!codeSent && <p className="text-xs leading-5 text-slate-500">We'll send a one-time code to verify your number.</p>}
     {config.whatsappAvailable && firebaseAvailable && <div className="grid grid-cols-2 gap-2" role="group" aria-label="OTP method">
-      <button type="button" onClick={() => setMethod('whatsapp')} className={`rounded-xl border p-2 text-sm font-semibold ${method === 'whatsapp' ? 'border-amber-500 bg-amber-50' : 'border-slate-300'}`}>WhatsApp OTP</button>
-      <button type="button" onClick={() => setMethod('firebase')} className={`rounded-xl border p-2 text-sm font-semibold ${method === 'firebase' ? 'border-amber-500 bg-amber-50' : 'border-slate-300'}`}>Firebase SMS OTP</button>
+      <button type="button" onClick={() => setMethod('whatsapp')} className={`rounded-xl border px-3 py-3 text-sm font-semibold text-slate-900 ${method === 'whatsapp' ? 'border-amber-500 bg-amber-50' : 'border-slate-200 bg-white'}`}>WhatsApp OTP</button>
+      <button type="button" onClick={() => setMethod('firebase')} className={`rounded-xl border px-3 py-3 text-sm font-semibold text-slate-900 ${method === 'firebase' ? 'border-amber-500 bg-amber-50' : 'border-slate-200 bg-white'}`}>SMS OTP</button>
     </div>}
-    {method === 'firebase' && <div id={captchaId} className="min-h-4" />}
-    <button type="button" disabled={busy || phone.length !== 10} onClick={() => void sendCode()} className="w-full rounded-xl border border-amber-500 px-4 py-2.5 font-bold text-amber-800 disabled:opacity-50">{busy ? 'Please wait...' : codeSent ? 'Resend OTP' : `Send ${method === 'firebase' ? 'SMS' : 'WhatsApp'} OTP`}</button>
+    {method === 'firebase' && <div id={captchaId} className="flex min-h-4 justify-center" />}
     {codeSent && <form onSubmit={verify} className="space-y-3">
-      <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} placeholder="6 digit OTP" aria-label="6 digit OTP" className="w-full rounded-xl border border-slate-300 px-3 py-2.5" />
+      <p className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-medium text-emerald-800">Code sent to +91 {phone}</p>
+      <label className="block space-y-2"><span className="block text-sm font-semibold text-slate-900">Verification code</span><input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} placeholder="Enter 6-digit code" className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3.5 text-base font-semibold text-slate-950 caret-amber-600 outline-none focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-100 placeholder:font-normal placeholder:text-slate-400" /></label>
       <label className="flex items-start gap-2 text-xs text-slate-600"><input type="checkbox" checked={whatsappOptIn} onChange={(event) => setWhatsappOptIn(event.target.checked)} className="mt-0.5" /><span>I agree to receive ride and service updates on WhatsApp.</span></label>
-      <button disabled={busy || !/^\d{6}$/.test(code)} className="w-full rounded-xl bg-amber-500 px-4 py-2.5 font-bold text-slate-950 disabled:opacity-50">{busy ? 'Verifying...' : 'Verify and continue'}</button>
+      <button disabled={busy || !/^\d{6}$/.test(code)} className="min-h-14 w-full rounded-2xl bg-amber-400 px-4 py-3 text-base font-extrabold text-slate-950 shadow-lg shadow-amber-500/20 transition active:scale-[0.99] disabled:shadow-none disabled:opacity-50">{busy ? 'Verifying...' : 'Verify & continue'}</button>
     </form>}
+    <button type="button" disabled={busy || phone.length !== 10} onClick={() => void sendCode()} className={codeSent ? 'w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 disabled:opacity-50' : 'min-h-14 w-full rounded-2xl bg-amber-400 px-4 py-3 text-base font-extrabold text-slate-950 shadow-lg shadow-amber-500/20 transition active:scale-[0.99] disabled:shadow-none disabled:opacity-50'}>{busy ? 'Please wait...' : codeSent ? 'Resend code' : `Send ${method === 'firebase' ? 'SMS' : 'WhatsApp'} code`}</button>
   </div>;
 };

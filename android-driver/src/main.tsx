@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BookingProvider } from '../../src/context/BookingContext';
 import { DriverLayout } from '../../src/components/driver/DriverResponsiveLayout';
 import { DriverLoginPage } from '../../src/pages/driver/DriverLoginPage';
 import { DriverSignupPage } from '../../src/pages/driver/DriverSignupPage';
@@ -17,7 +18,7 @@ createRoot(document.getElementById('root')!).render(
       <Route path="/driver" element={<DriverLayout />}>
         <Route index element={<Navigate to="/driver/login" replace />} />
         <Route path="login" element={<DriverLoginPage />} />
-        <Route path="signup" element={<DriverSignupPage />} />
+        <Route path="signup" element={<BookingProvider><DriverSignupPage /></BookingProvider>} />
         <Route path="submitted" element={<DriverSubmittedPage />} />
         <Route path="dashboard" element={<DriverDashboardPage />} />
         <Route path="rides" element={<DriverRidesPage />} />
